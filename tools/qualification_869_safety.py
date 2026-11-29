@@ -13,7 +13,8 @@ import re
 import subprocess
 import tempfile
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 from urllib.parse import parse_qsl, urlsplit
@@ -142,9 +143,9 @@ def validate_target(target):
                 "PROHIBITED_ENVIRONMENT")
 
 
-# R1 contracts are deliberately incompatible with the version-1 live-intent
-# documents. Journal and evidence schemas remain version 1; the journal binds
-# the version-2 plan digest. These checks validate supplied observations only.
+# R1a authority documents use version 3; v1/v2 are not execution authority.
+# Journal and evidence envelopes remain version 1, bound to the exact v3 plan.
+# These checks validate supplied observations only.
 SHARED_LIMITS = {"io_latency_ms", "prod_latency_ms", "erp_latency_ms"}
 SCOPE_DIGESTS = ("availability_digest", "competency_digest", "background_digest", "preservation_digest")
 ENV_FACTS = ("exclusive_reservation", "application_stopped", "background_stopped",
@@ -213,7 +214,15 @@ def validate_scope(a, grants):
     require(pairs == grants, "MISSING_SCOPE_EXPECTATION")
 
 
+def _reject_pending_impact_document(document):
+    # C1b.2a is unpublished and does not amend any operational entry point.
+    # Never strip the new scope to let it traverse the old authority envelope.
+    require(type(document) is not dict or not ({"availability_impact", "scenario_requirements"} & document.keys()),
+            "C1B2_AUTHORITY_DEFERRED")
+
+
 def scope_expectation(a, scenario, tier):
+    _reject_pending_impact_document(a)
     for item in a["scope"]["expectations"]:
         if (item["scenario"], item["tier"]) == (scenario, tier):
             require(item["status"] == "READY", "SCENARIO_BLOCKED")
@@ -254,6 +263,7 @@ def validate_progression(a, grants):
 
 
 def validate_probe_permit(a, grants):
+    _reject_pending_impact_document(a)
     permit = a["probe_permit"]
     required = {scenario for scenario, _ in grants if scenario in PROBE_SCENARIOS}
     if not required:
@@ -275,13 +285,16 @@ def validate_probe_permit(a, grants):
 
 
 def authorize_probe_window(a, now):
+    _reject_pending_impact_document(a)
+    require(type(a) is dict and type(a.get("schema_version")) is int and a["schema_version"] == 3, "VERSION")
     p = a["probe_permit"]
     require(p is not None and utc(p["start"]) <= now < utc(p["end"]), "PROBE_WINDOW_CLOSED")
 
 
 def validate_approval(a):
+    _reject_pending_impact_document(a)
     fields(a, "schema_version source_head source_tree protected target routing prerequisites mode window recovery_until manifest_digest grants fixture_limits limits performance monitoring operator approval_ref it_approval_ref recovery_approval_ref capacity_tiers deadlock_approval environment scope progression shared_limits probe_permit")
-    require(type(a["schema_version"]) is int and a["schema_version"] == 2, "VERSION")
+    require(type(a["schema_version"]) is int and a["schema_version"] == 3, "VERSION")
     sha(a["source_head"], 40); sha(a["source_tree"], 40)
     require(a["protected"] == PROTECTED, "PROTECTED_SOURCE")
     validate_target(a["target"])
@@ -360,6 +373,8 @@ def validate_approval(a):
 
 
 def authorize_window(a, now, *, recovery=False):
+    _reject_pending_impact_document(a)
+    require(type(a) is dict and type(a.get("schema_version")) is int and a["schema_version"] == 3, "VERSION")
     require(now.tzinfo is not None, "INVALID_TIME")
     start, end = utc(a["window"]["start"]), utc(a["window"]["end"])
     if recovery:
@@ -428,8 +443,9 @@ def observe_source(root):
 
 
 def validate_preflight(a, observed):
+    a = validate_approval(a)
     fields(observed, "schema_version approval_digest target version edition compatibility collation snapshot rcsi recovery alembic_revision python sqlalchemy pyodbc alembic driver constraints_verified permissions_verified reservation_verified monitoring_verified no_consumers environment scope active_probe_count probe_constraints_verified probe_triggers_verified probe_workflow_excluded monitoring_connection_count")
-    require(type(observed["schema_version"]) is int and observed["schema_version"] == 2 and
+    require(type(observed["schema_version"]) is int and observed["schema_version"] == 3 and
             observed["approval_digest"] == digest(a), "PREFLIGHT_BINDING")
     validate_target(observed["target"])
     require(observed["target"] == a["target"], "TARGET_MISMATCH")
@@ -467,14 +483,14 @@ def validate_preflight(a, observed):
 # The actual complete deployed unique/FK graph must still be verified by Q2b/Q3.
 MODELS = {
     "BusinessContact": ("business_contacts", ("id",), (("external_system", "external_entity", "external_id"),)),
-    "AppUser": ("app_users", ("id",), (("issuer", "subject"),)),
-    "Resource": ("resources", ("id",), (("external_id",),)),
+    "AppUser": ("app_users", ("id",), (("issuer", "subject"), ("business_contact_id",), ("employee_external_id",), ("erp_user_id",))),
+    "Resource": ("resources", ("id",), ()),
     "Project": ("projects", ("id",), (("number",),)),
     "ProjectCoManager": ("project_co_managers", ("project_id", "business_contact_id"), ()),
     "ResourceClassConfig": ("resource_class_configs", ("code",), ()),
     "Competency": ("competencies", ("id",), (("name",),)),
     "ResourceCompetency": ("resource_competencies", ("resource_id", "competency_id"), ()),
-    "TaskCatalogEntry": ("task_catalog_items", ("id",), (("project_number", "task_code"),)),
+    "TaskCatalogEntry": ("task_catalog_items", ("id",), (("project_number", "task_code"), ("erp_task_id",))),
     "WorkforceRequest": ("workforce_requests", ("id",), ()),
     "RequestLine": ("request_lines", ("id",), ()),
     "ResourceRequirement": ("resource_requirements", ("id",), ()),
@@ -484,7 +500,7 @@ MODELS = {
     "AssetType": ("asset_types", ("id",), (("code",),)),
     "AssetTypeCompetency": ("asset_type_competencies", ("asset_type_id", "competency_id"), ()),
     "Asset": ("assets", ("id",), (("code",),)),
-    "AssetRequirement": ("asset_requirements", ("id",), ()),
+    "AssetRequirement": ("asset_requirements", ("id",), (("workforce_request_id", "approved_entry_key", "slot_index"), ("shift_id",))),
     "AssetAllocation": ("asset_allocations", ("id",), (("asset_requirement_id",),)),
     "CommunicationBatchRow": ("communication_batches", ("id",), ()),
 }
@@ -499,10 +515,10 @@ RELATIONS = {
     "ProjectCoManager": {"project_id": "Project", "business_contact_id": "BusinessContact", "created_by_user_id": "AppUser"},
     "Competency": {"resource_class_code": "ResourceClassConfig"},
     "ResourceCompetency": {"resource_id": "Resource", "competency_id": "Competency"},
-    "TaskCatalogEntry": {"operational_responsible_contact_id": "BusinessContact", "coordinator_contact_id": "BusinessContact", "preferred_resource_id": "Resource"},
+    "TaskCatalogEntry": {"project_number": "Project", "resource_class_code": "ResourceClassConfig", "operational_responsible_contact_id": "BusinessContact", "coordinator_contact_id": "BusinessContact", "preferred_resource_id": "Resource"},
     "WorkforceRequest": {"project_id": "Project", "requester_user_id": "AppUser", "operational_responsible_override_contact_id": "BusinessContact", "proposed_resource_id": "Resource"},
-    "RequestLine": {"workforce_request_id": "WorkforceRequest", "task_catalog_item_id": "TaskCatalogEntry", "proposed_resource_id": "Resource", "asset_type_id": "AssetType", "proposed_asset_id": "Asset"},
-    "ResourceRequirement": {"project_id": "Project", "workforce_request_id": "WorkforceRequest", "source_request_line_id": "RequestLine", "approved_task_catalog_item_id": "TaskCatalogEntry", "approved_operational_responsible_override_contact_id": "BusinessContact", "operational_responsible_override_contact_id": "BusinessContact", "captured_operational_responsible_contact_id": "BusinessContact", "assigned_resource_id": "Resource"},
+    "RequestLine": {"required_resource_class": "ResourceClassConfig", "workforce_request_id": "WorkforceRequest", "task_catalog_item_id": "TaskCatalogEntry", "proposed_resource_id": "Resource", "asset_type_id": "AssetType", "proposed_asset_id": "Asset"},
+    "ResourceRequirement": {"required_resource_class": "ResourceClassConfig", "project_id": "Project", "workforce_request_id": "WorkforceRequest", "source_request_line_id": "RequestLine", "approved_task_catalog_item_id": "TaskCatalogEntry", "approved_operational_responsible_override_contact_id": "BusinessContact", "operational_responsible_override_contact_id": "BusinessContact", "captured_operational_responsible_contact_id": "BusinessContact", "assigned_resource_id": "Resource", "required_competency_id": "Competency"},
     "Shift": {"resource_requirement_id": "ResourceRequirement", "resource_id": "Resource", "operational_responsible_override_contact_id": "BusinessContact"},
     "ResourceAvailabilityRule": {"resource_id": "Resource"},
     "AvailabilityRuleResourceClass": {"availability_rule_id": "ResourceAvailabilityRule", "resource_class_code": "ResourceClassConfig"},
@@ -515,6 +531,7 @@ REQUIRED_RELATIONS = {
     "ProjectCoManager": {"project_id", "business_contact_id", "created_by_user_id"},
     "ResourceCompetency": {"resource_id", "competency_id"},
     "WorkforceRequest": {"project_id"}, "RequestLine": {"workforce_request_id"},
+    "TaskCatalogEntry": {"project_number"},
     "ResourceRequirement": {"project_id"}, "Shift": {"resource_requirement_id", "resource_id"},
     "AvailabilityRuleResourceClass": {"availability_rule_id", "resource_class_code"},
     "AssetTypeCompetency": {"asset_type_id", "competency_id"}, "Asset": {"asset_type_id"},
@@ -544,89 +561,1080 @@ def row_key(value):
     return digest(value)
 
 
-def validate_plan(a, plan, *, bound=True):
-    fields(plan, "schema_version run_id source_head target tier scenarios rows probe")
-    require(type(plan["schema_version"]) is int and plan["schema_version"] == 2, "VERSION")
-    uuid_text(plan["run_id"])
-    require(plan["source_head"] == a["source_head"] and plan["target"] == a["target"] and
-            any(g["tier"] == plan["tier"] for g in a["grants"]), "PLAN_AUTHORITY")
-    require(type(plan["scenarios"]) is list and bool(plan["scenarios"]) and
-            all(type(x) is str and dict(scenario=x, tier=plan["tier"]) in a["grants"] for x in plan["scenarios"]) and
-            len(set(plan["scenarios"])) == len(plan["scenarios"]), "PLAN_SCENARIOS")
-    for scenario in plan["scenarios"]:
-        scope_expectation(a, scenario, plan["tier"])
-    require(type(plan["rows"]) is list and bool(plan["rows"]), "EMPTY_PLAN")
-    counts = {}
-    keys, references, alternate = set(), [], set()
-    for row in plan["rows"]:
-        fields(row, "identity alternate_keys expected_row_digest references")
+
+# R1a managed persisted-row inventory. Explicit values, including all nullable
+# fields and timestamps; no implicit ORM/server defaults. This is an offline
+# repository contract, not a statement about deployed SQL Server metadata.
+# Types are exact persisted representations, with '?' denoting nullable fields.
+ROW_COLUMNS = {
+    "AppUser": {
+        "id": "str:36",
+        "issuer": "str:512?",
+        "subject": "str:255?",
+        "display_name": "str:255",
+        "email": "str:320?",
+        "employee_external_id": "str:128?",
+        "erp_user_id": "str:128?",
+        "business_contact_id": "str:36?",
+        "roles_json": "text",
+        "active": "bool",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "Asset": {
+        "id": "str:36",
+        "code": "str:64",
+        "label": "str:255",
+        "asset_type_id": "str:36",
+        "active": "bool",
+        "metadata_json": "text?",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "AssetAllocation": {
+        "id": "str:36",
+        "asset_requirement_id": "str:36",
+        "asset_id": "str:36",
+        "operator_resource_id": "str:36?",
+        "start_date": "date",
+        "end_date": "date?",
+        "locked": "bool",
+        "source": "str:32",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "AssetRequirement": {
+        "id": "str:36",
+        "project_id": "str:36?",
+        "origin": "str:32",
+        "shift_id": "str:36?",
+        "resource_requirement_id": "str:36?",
+        "context_resource_id": "str:36?",
+        "workforce_request_id": "str:36?",
+        "source_request_line_id": "str:36?",
+        "source_period_id": "str:36?",
+        "approval_revision_id": "str:36?",
+        "approved_entry_key": "str:512?",
+        "slot_index": "int",
+        "asset_type_id": "str:36",
+        "start_date": "date",
+        "end_date": "date?",
+        "resource_period_mode": "str:16?",
+        "usage_hours": "decimal:12,2?",
+        "status": "str:32",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "AssetType": {
+        "id": "str:36",
+        "code": "str:64",
+        "label": "str:255",
+        "category": "str:32",
+        "occupancy_policy": "str:32",
+        "qualification_policy": "str:32",
+        "active": "bool",
+        "metadata_json": "text?",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "AssetTypeCompetency": {
+        "asset_type_id": "str:36",
+        "competency_id": "str:36",
+    },
+    "AvailabilityRuleResourceClass": {
+        "availability_rule_id": "str:36",
+        "resource_class_code": "str:64",
+    },
+    "BusinessContact": {
+        "id": "str:36",
+        "display_name": "str:255",
+        "email": "str:320?",
+        "phone": "str:64?",
+        "active": "bool",
+        "source": "str:32",
+        "external_system": "str:64?",
+        "external_entity": "str:64?",
+        "external_id": "str:128?",
+        "version": "int",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "CommunicationBatchRow": {
+        "id": "str:36",
+        "week_start": "date",
+        "kind": "str:32",
+        "snapshot_fingerprint": "str:64",
+        "status": "str:32",
+        "prepared_by": "str:255?",
+        "prepared_at": "datetime",
+        "approved_by": "str:255?",
+        "approved_at": "datetime?",
+        "communicated_by": "str:255?",
+        "communicated_at": "datetime?",
+        "cancelled_by": "str:255?",
+        "cancelled_at": "datetime?",
+        "drafts_provider": "str:64?",
+        "drafts_created_count": "int",
+        "drafts_created_by": "str:255?",
+        "drafts_created_at": "datetime?",
+        "model_version": "str:32",
+        "project_snapshot_json": "text?",
+    },
+    "Competency": {
+        "id": "str:36",
+        "name": "str:255",
+        "description": "text?",
+        "active": "bool",
+        "sort_order": "int",
+        "resource_class_code": "str:64?",
+        "resource_class_version": "int",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "Project": {
+        "id": "str:36",
+        "erp_external_id": "str:128?",
+        "number": "str:64",
+        "name": "str:255",
+        "client": "str:255?",
+        "project_manager_external_id": "str:128?",
+        "project_manager_name": "str:255?",
+        "project_manager_contact_id": "str:36?",
+        "operational_responsible_override_contact_id": "str:36?",
+        "operational_responsible_override_version": "int",
+        "co_managers_version": "int",
+        "status": "str:32",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "ProjectCoManager": {
+        "project_id": "str:36",
+        "business_contact_id": "str:36",
+        "created_at": "datetime",
+        "created_by_user_id": "str:36",
+    },
+    "RequestLine": {
+        "id": "str:36",
+        "workforce_request_id": "str:36",
+        "position": "int",
+        "kind": "str:32",
+        "slot_count": "int",
+        "required_resource_class": "str:64?",
+        "required_competencies_snapshot": "text?",
+        "desired_start": "date?",
+        "desired_end": "date?",
+        "desired_active_days": "decimal:12,2?",
+        "estimated_hours": "decimal:12,2?",
+        "estimated_hours_source": "str:32?",
+        "default_hours_per_day": "decimal:12,2?",
+        "confirmation": "str:32",
+        "work_package_id": "str:36?",
+        "task_catalog_item_id": "str:36?",
+        "erp_task_code": "str:64?",
+        "erp_task_label": "str:255?",
+        "proposed_resource_id": "str:36?",
+        "asset_type_id": "str:36?",
+        "proposed_asset_id": "str:36?",
+        "description": "text?",
+        "active": "bool",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "Resource": {
+        "id": "str:36",
+        "external_id": "str:128?",
+        "name": "str:255",
+        "email": "str:320?",
+        "residence_city": "str:255?",
+        "coordinator_contact_id": "str:36?",
+        "resource_class": "str:64?",
+        "competencies": "text?",
+        "note": "text?",
+        "active": "bool",
+        "erp_status": "str:32?",
+        "erp_active": "bool",
+        "erp_department_description": "str:255?",
+        "erp_department_code": "str:64?",
+        "erp_employee_class": "str:64?",
+        "erp_supervisor_external_id": "str:128?",
+        "erp_phone": "str:64?",
+        "erp_branch_code": "str:64?",
+        "erp_contact_id": "int?",
+        "sort_order": "int",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "ResourceAvailabilityRule": {
+        "id": "str:36",
+        "legacy_id": "str:128?",
+        "resource_id": "str:36?",
+        "availability_type": "str:64",
+        "start_date": "date?",
+        "end_date": "date?",
+        "weekdays": "str:64?",
+        "start_time": "time?",
+        "end_time": "time?",
+        "note": "text?",
+        "active": "bool",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "ResourceClassConfig": {
+        "code": "str:64",
+        "label": "str:255",
+        "average_hourly_cost_cad": "decimal:18,4?",
+        "active": "bool",
+        "version": "int",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "ResourceCompetency": {
+        "resource_id": "str:36",
+        "competency_id": "str:36",
+    },
+    "ResourceRequirement": {
+        "id": "str:36",
+        "legacy_segment_id": "str:64?",
+        "project_id": "str:36",
+        "workforce_request_id": "str:36?",
+        "source_request_line_id": "str:36?",
+        "approved_task_catalog_item_id": "str:36?",
+        "approved_operational_responsible_override_contact_id": "str:36?",
+        "operational_responsible_override_contact_id": "str:36?",
+        "captured_operational_responsible_contact_id": "str:36?",
+        "captured_operational_responsible_source_type": "str:64?",
+        "captured_operational_responsible_source_entity_id": "str:36?",
+        "captured_operational_responsible_status": "str:32?",
+        "captured_operational_responsible_diagnostics": "text?",
+        "operational_responsibility_context_provenance": "str:32",
+        "operational_responsibility_context_version": "int?",
+        "approved_request_version": "int?",
+        "approved_contact_context_status": "str:32",
+        "approval_revision_id": "str:36?",
+        "approved_entry_key": "str:512?",
+        "approval_reference_status": "str:32",
+        "assigned_resource_id": "str:36?",
+        "start_date": "date",
+        "end_date": "date",
+        "planned_hours": "decimal:12,2",
+        "desired_active_days": "int?",
+        "load_profile": "str:32",
+        "status": "str:32",
+        "description": "text?",
+        "source_effort_id": "str:128?",
+        "required_resource_class": "str:64?",
+        "required_competency": "str:128?",
+        "required_competency_id": "str:36?",
+        "planning_type": "str:32",
+        "priority": "str:32",
+        "outside_standard_hours_allowed": "bool",
+        "confirmation": "str:32",
+        "confirmation_overridden": "bool",
+        "origin": "str:32",
+        "created_by_external_id": "str:128?",
+        "created_by_name": "str:255?",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "Shift": {
+        "id": "str:36",
+        "legacy_allocation_id": "str:64?",
+        "resource_requirement_id": "str:36",
+        "resource_id": "str:36",
+        "operational_responsible_override_contact_id": "str:36?",
+        "work_date": "date",
+        "hours": "decimal:12,2",
+        "allocation_type": "str:32?",
+        "source": "str:32",
+        "locked": "bool",
+        "outside_standard_hours": "bool",
+        "confirmation": "str:32?",
+        "note": "text?",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "TaskCatalogEntry": {
+        "id": "str:36",
+        "project_number": "str:64",
+        "task_code": "str:64",
+        "label": "str:255",
+        "status": "str:32",
+        "active": "bool",
+        "billing_rule": "str:128?",
+        "allocation_rule": "str:128?",
+        "completion_percent": "decimal:7,2?",
+        "erp_created_at": "datetime?",
+        "branch": "str:64?",
+        "approver_name": "str:255?",
+        "operational_responsible_contact_id": "str:36?",
+        "coordinator_contact_id": "str:36?",
+        "cv_enabled": "bool?",
+        "time_entry_enabled": "bool?",
+        "expenses_enabled": "bool?",
+        "erp_task_id": "str:128?",
+        "account_group": "str:64?",
+        "cost_code": "str:128?",
+        "inventory_id": "str:128?",
+        "budget_amount_cad": "decimal:38,10?",
+        "budget_actual_cad": "decimal:38,10?",
+        "erp_budget_last_success_at": "datetime?",
+        "budget_diagnostic": "str:64?",
+        "workforce_eligible": "bool?",
+        "resource_class_code": "str:64?",
+        "average_hourly_cost_cad": "decimal:18,4?",
+        "budget_hours": "decimal:38,18?",
+        "workforce_diagnostics": "text?",
+        "preferred_resource_id": "str:36?",
+        "preferred_resource_version": "int",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+    "WorkforceRequest": {
+        "id": "str:36",
+        "legacy_demand_number": "str:64?",
+        "project_id": "str:36",
+        "work_package_id": "str:36?",
+        "erp_task_code": "str:64?",
+        "erp_task_label": "str:255?",
+        "requester_user_id": "str:36?",
+        "requester_external_id": "str:128?",
+        "requester_name": "str:255?",
+        "operational_responsible_override_contact_id": "str:36?",
+        "request_type": "str:64",
+        "priority": "str:32",
+        "confirmation": "str:32",
+        "desired_start": "date?",
+        "desired_end": "date?",
+        "description": "text?",
+        "site_client": "str:255?",
+        "site_contact_name": "str:255?",
+        "site_contact_phone": "str:64?",
+        "include_project_manager_contact_phone": "bool",
+        "project_manager_contact_phone": "str:64?",
+        "location": "str:255?",
+        "resource_count": "int",
+        "required_competencies": "text?",
+        "estimated_hours": "decimal:12,2?",
+        "estimated_days": "decimal:12,2?",
+        "proposed_resource_id": "str:36?",
+        "status": "str:32",
+        "cancellation_request_id": "str:36?",
+        "cancellation_state": "str:16?",
+        "cancellation_requested_by_user_id": "str:36?",
+        "cancellation_requested_at": "datetime?",
+        "cancellation_reason": "text?",
+        "cancellation_resolved_by_user_id": "str:36?",
+        "cancellation_resolved_at": "datetime?",
+        "cancellation_resolution_comment": "text?",
+        "approved_by_external_id": "str:128?",
+        "approved_by_name": "str:255?",
+        "approved_at": "datetime?",
+        "approval_comment": "text?",
+        "emergency_override_active": "bool",
+        "emergency_override_reason": "text?",
+        "emergency_override_by_name": "str:255?",
+        "emergency_override_at": "datetime?",
+        "aggregate_version": "int",
+        "line_mode": "bool",
+        "created_at": "datetime",
+        "updated_at": "datetime",
+    },
+}
+
+# Actual ORM FK targets, including explicitly unsupported nullable dependencies.
+# A physical FK is not inferred from a name, alternate key or logical relation.
+PHYSICAL_FKS = {
+    "AppUser": {
+        "erp_user_id": "erp_user_directory.user_id",
+        "business_contact_id": "business_contacts.id",
+    },
+    "Asset": {
+        "asset_type_id": "asset_types.id",
+    },
+    "AssetAllocation": {
+        "asset_requirement_id": "asset_requirements.id",
+        "asset_id": "assets.id",
+        "operator_resource_id": "resources.id",
+    },
+    "AssetRequirement": {
+        "project_id": "projects.id",
+        "shift_id": "shifts.id",
+        "resource_requirement_id": "resource_requirements.id",
+        "context_resource_id": "resources.id",
+        "workforce_request_id": "workforce_requests.id",
+        "source_request_line_id": "request_lines.id",
+        "source_period_id": "workforce_request_periods.id",
+        "approval_revision_id": "request_approval_revisions.id",
+        "asset_type_id": "asset_types.id",
+    },
+    "AssetTypeCompetency": {
+        "asset_type_id": "asset_types.id",
+        "competency_id": "competencies.id",
+    },
+    "AvailabilityRuleResourceClass": {
+        "availability_rule_id": "resource_availability_rules.id",
+        "resource_class_code": "resource_class_configs.code",
+    },
+    "Competency": {
+        "resource_class_code": "resource_class_configs.code",
+    },
+    "Project": {
+        "project_manager_contact_id": "business_contacts.id",
+        "operational_responsible_override_contact_id": "business_contacts.id",
+    },
+    "ProjectCoManager": {
+        "project_id": "projects.id",
+        "business_contact_id": "business_contacts.id",
+        "created_by_user_id": "app_users.id",
+    },
+    "RequestLine": {
+        "workforce_request_id": "workforce_requests.id",
+        "work_package_id": "work_packages.id",
+        "task_catalog_item_id": "task_catalog_items.id",
+        "proposed_resource_id": "resources.id",
+        "asset_type_id": "asset_types.id",
+        "proposed_asset_id": "assets.id",
+    },
+    "Resource": {
+        "coordinator_contact_id": "business_contacts.id",
+    },
+    "ResourceAvailabilityRule": {
+        "resource_id": "resources.id",
+    },
+    "ResourceCompetency": {
+        "resource_id": "resources.id",
+        "competency_id": "competencies.id",
+    },
+    "ResourceRequirement": {
+        "project_id": "projects.id",
+        "workforce_request_id": "workforce_requests.id",
+        "source_request_line_id": "request_lines.id",
+        "approved_task_catalog_item_id": "task_catalog_items.id",
+        "approved_operational_responsible_override_contact_id": "business_contacts.id",
+        "operational_responsible_override_contact_id": "business_contacts.id",
+        "captured_operational_responsible_contact_id": "business_contacts.id",
+        "approval_revision_id": "request_approval_revisions.id",
+        "assigned_resource_id": "resources.id",
+        "required_competency_id": "competencies.id",
+    },
+    "Shift": {
+        "resource_requirement_id": "resource_requirements.id",
+        "resource_id": "resources.id",
+        "operational_responsible_override_contact_id": "business_contacts.id",
+    },
+    "TaskCatalogEntry": {
+        "operational_responsible_contact_id": "business_contacts.id",
+        "coordinator_contact_id": "business_contacts.id",
+        "preferred_resource_id": "resources.id",
+    },
+    "WorkforceRequest": {
+        "project_id": "projects.id",
+        "work_package_id": "work_packages.id",
+        "requester_user_id": "app_users.id",
+        "operational_responsible_override_contact_id": "business_contacts.id",
+        "proposed_resource_id": "resources.id",
+        "cancellation_requested_by_user_id": "app_users.id",
+        "cancellation_resolved_by_user_id": "app_users.id",
+    },
+}
+LOGICAL_TARGETS = {
+    "Resource": {"resource_class": ("ResourceClassConfig", "code")},
+    "TaskCatalogEntry": {"project_number": ("Project", "number"),
+                         "resource_class_code": ("ResourceClassConfig", "code")},
+    "RequestLine": {"required_resource_class": ("ResourceClassConfig", "code")},
+    "ResourceRequirement": {"required_resource_class": ("ResourceClassConfig", "code")},
+}
+UNSUPPORTED_RELATIONS = {
+    "AppUser": {"erp_user_id"},
+    "WorkforceRequest": {"work_package_id", "cancellation_requested_by_user_id",
+                         "cancellation_resolved_by_user_id"},
+    "RequestLine": {"work_package_id"},
+    "ResourceRequirement": {"approval_revision_id"},
+    "AssetRequirement": {"source_period_id", "approval_revision_id"},
+}
+
+# Physical uniqueness is separate from conservative nonunique collision scopes.
+# Predicates are validated against actual metadata in the completed R1a tests.
+FILTERED_UNIQUE = {
+    "BusinessContact": {("external_system", "external_entity", "external_id"): "external_id IS NOT NULL"},
+    "AppUser": {("issuer", "subject"): "issuer IS NOT NULL AND subject IS NOT NULL",
+                ("business_contact_id",): "business_contact_id IS NOT NULL",
+                ("employee_external_id",): "employee_external_id IS NOT NULL",
+                ("erp_user_id",): "erp_user_id IS NOT NULL"},
+    "TaskCatalogEntry": {("erp_task_id",): "erp_task_id IS NOT NULL"},
+    "AssetRequirement": {("workforce_request_id", "approved_entry_key", "slot_index"): "origin = 'REQUEST'",
+                         ("shift_id",): "origin = 'SHIFT_AD_HOC'"},
+}
+CONSERVATIVE_COLLISION = {"Resource": (("external_id",),)}
+
+# Exact repository incoming FK inventory for the four catalogue profiles.
+# These are physical preflight/cleanup obligations, not a deletion allowlist.
+# A later adapter must independently inventory ALL deployed incoming references
+# (including unsupported tables and logical consumers), abort on unexpected
+# children, and delete only confirmed owned rows in reverse dependency order.
+CATALOGUE_INCOMING_FKS = frozenset({
+    ("task_catalog_preferred_resource_audit", "task_catalog_item_id", "task_catalog_items.id", None),
+    ("work_packages", "task_catalog_item_id", "task_catalog_items.id", None),
+    ("request_lines", "task_catalog_item_id", "task_catalog_items.id", None),
+    ("resource_requirements", "approved_task_catalog_item_id", "task_catalog_items.id", None),
+    ("approval_requirements", "task_catalog_item_id", "task_catalog_items.id", None),
+    ("task_approval_scope_mappings", "task_catalog_item_id", "task_catalog_items.id", None),
+    ("asset_type_competencies", "asset_type_id", "asset_types.id", None),
+    ("assets", "asset_type_id", "asset_types.id", None),
+    ("request_lines", "asset_type_id", "asset_types.id", None),
+    ("asset_requirements", "asset_type_id", "asset_types.id", None),
+    ("approval_requirements", "asset_type_id", "asset_types.id", None),
+    ("asset_type_approval_scope_mappings", "asset_type_id", "asset_types.id", None),
+    ("asset_approvers", "asset_id", "assets.id", None),
+    ("asset_unavailability", "asset_id", "assets.id", None),
+    ("request_lines", "proposed_asset_id", "assets.id", None),
+    ("asset_allocations", "asset_id", "assets.id", None),
+    ("approval_requirements", "proposed_asset_id", "assets.id", None),
+})
+
+
+def normalize_field(spec, value):
+    """Canonical JSON representation; no lossy coercion or implicit defaults."""
+    nullable = spec.endswith("?")
+    spec = spec.removesuffix("?")
+    if value is None:
+        require(nullable, "REQUIRED_VALUE")
+        return None
+    if spec == "bool":
+        return exact_bool(value)
+    if spec == "int":
+        require(type(value) is int and -(2**31) <= value < 2**31, "INVALID_INTEGER")
+        return value
+    if spec.startswith("decimal:"):
+        precision, scale = map(int, spec.split(":")[1].split(","))
+        require(type(value) is str and re.fullmatch(
+            rf"-?(?:0|[1-9][0-9]{{0,{precision-scale-1}}})\.[0-9]{{{scale}}}", value) is not None,
+                "INVALID_DECIMAL")
+        require(value != "-0." + "0"*scale, "INVALID_DECIMAL")
+        return value
+    require(type(value) is str, "INVALID_STRING")
+    if spec == "datetime":
+        utc(value)
+    elif spec in {"date", "time"}:
+        pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}" if spec == "date" else r"[0-9]{2}:[0-9]{2}:[0-9]{2}"
+        require(re.fullmatch(pattern, value) is not None, "INVALID_TIME")
+        try:
+            (date if spec == "date" else time).fromisoformat(value)
+        except ValueError:
+            raise SafetyError("INVALID_TIME") from None
+    elif spec.startswith("str:"):
+        require(len(value) <= int(spec.split(":")[1]), "STRING_LENGTH")
+    else:
+        require(spec == "text", "UNSUPPORTED_TYPE")
+    # Reject lone surrogates and embedded NUL; SQL comparison/roundtrip remains
+    # a later physical obligation, not a property of this normalization.
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise SafetyError("INVALID_STRING") from None
+    require("\x00" not in value, "INVALID_STRING")
+    return value
+
+
+def normalize_managed_values(model, values):
+    require(type(model) is str and model in ROW_COLUMNS, "MODEL_NOT_ALLOWED")
+    fields(values, " ".join(ROW_COLUMNS[model]))
+    result = {col: normalize_field(spec, values[col]) for col, spec in ROW_COLUMNS[model].items()}
+    for col in MODELS[model][1]:
+        if col in {"code", "resource_class_code"}:
+            token(result[col], r"Q869[-_][A-Za-z0-9_-]{1,58}")
+        else:
+            uuid_text(result[col])
+    for col in UNSUPPORTED_RELATIONS.get(model, ()):
+        require(result[col] is None, "UNSUPPORTED_RELATION")
+    for col, target in PHYSICAL_FKS.get(model, {}).items():
+        if result[col] is not None:
+            if target == "resource_class_configs.code":
+                token(result[col], r"Q869[-_][A-Za-z0-9_-]{1,58}")
+            else:
+                uuid_text(result[col])
+    if "created_at" in result and "updated_at" in result:
+        require(result["created_at"] <= result["updated_at"], "INVALID_TIME_ORDER")
+    return result
+
+
+def managed_row_digest(model, values):
+    return digest({"schema_version": 3, "model": model,
+                   "values": normalize_managed_values(model, values)})
+
+
+def derived_identity(model, values):
+    identity = dict(model=model, key={col: values[col] for col in MODELS[model][1]})
+    row_key(identity)
+    return identity
+
+
+def relationship_targets(model):
+    """Column -> (model, target column, physical/logical), excluding blocked FKs."""
+    tables = {entry[0]: name for name, entry in MODELS.items()}
+    result = {}
+    for col, target in PHYSICAL_FKS.get(model, {}).items():
+        if col in UNSUPPORTED_RELATIONS.get(model, ()):
+            continue
+        table, column = target.split(".")
+        require(table in tables, "UNSUPPORTED_RELATION")
+        result[col] = (tables[table], column, "PHYSICAL")
+    for col, (parent, column) in LOGICAL_TARGETS.get(model, {}).items():
+        require(col not in result, "CONTRADICTORY_SCHEMA")
+        result[col] = (parent, column, "LOGICAL")
+    return result
+
+
+def derived_alternate_keys(model, values):
+    """Applicable physical unique keys only; never a proof of SQL collation."""
+    keys = []
+    for columns in MODELS[model][2]:
+        if model == "BusinessContact" and values["external_id"] is None:
+            continue
+        if model == "AppUser" and any(values[col] is None for col in columns):
+            continue
+        if model == "TaskCatalogEntry" and columns == ("erp_task_id",) and values["erp_task_id"] is None:
+            continue
+        if model == "AssetRequirement":
+            if (columns == ("shift_id",) and values["origin"] != "SHIFT_AD_HOC" or
+                    columns != ("shift_id",) and values["origin"] != "REQUEST"):
+                continue
+        require(all(values[col] is not None for col in columns), "MISSING_ALTERNATE_KEY")
+        keys.append({col: values[col] for col in columns})
+    return keys
+
+
+def derived_collision_keys(model, values):
+    return [{col: values[col] for col in columns}
+            for columns in CONSERVATIVE_COLLISION.get(model, ())
+            if all(values[col] is not None for col in columns)]
+
+
+def exact_views(actual, expected, code):
+    require(type(actual) is list, code)
+    serialized = [canonical(item) for item in actual]
+    require(len(serialized) == len(set(serialized)) and
+            set(serialized) == {canonical(item) for item in expected}, code)
+
+
+def reconcile_managed_graph(rows):
+    """Pure managed-row structure and graph. Profile rules are a separate gate.
+
+    No physical ownership or absence is established. The eventual v3 entry point
+    must call both this and all accepted model/profile, authority and probe checks.
+    """
+    require(type(rows) is list and bool(rows), "EMPTY_PLAN")
+    by_key = {}
+    uniques = set()
+    catalogue_uniques = set()
+    collision_groups = {}
+    for row in rows:
+        fields(row, "identity values alternate_keys collision_keys references expected_row_digest")
         key = row_key(row["identity"])
-        require(key not in keys, "DUPLICATE_ROW")
-        keys.add(key)
         model = row["identity"]["model"]
-        counts[model] = counts.get(model, 0)+1
-        require(counts[model] <= a["fixture_limits"][plan["tier"]].get(model, 0), "FIXTURE_LIMIT")
-        require(model != "CommunicationBatchRow" or any(x.startswith("F") for x in plan["scenarios"]), "PROBE_NOT_AUTHORIZED")
-        sha(row["expected_row_digest"])
-        require(type(row["alternate_keys"]) is list and type(row["references"]) is list, "INVALID_ROW")
-        seen = set()
-        for alt in row["alternate_keys"]:
-            require(type(alt) is dict and tuple(sorted(alt)) in {tuple(sorted(x)) for x in MODELS[model][2]}, "ALTERNATE_KEY_NOT_ALLOWED")
-            signature = tuple(sorted(alt))
-            require(signature not in seen, "DUPLICATE_ALTERNATE")
-            seen.add(signature)
-            for col, val in alt.items():
-                if col == "asset_requirement_id":
-                    uuid_text(val)
-                elif col == "external_system":
-                    require(val in ("RESOURCEPLANNER", "ACUMATICA"), "ALTERNATE_VALUE_NOT_ALLOWED")
-                elif col == "external_entity":
-                    require(val in ("EMPLOYEE", "CONTACT", "USER"), "ALTERNATE_VALUE_NOT_ALLOWED")
-                else:
-                    token(val, r"[Qq]869[-_][A-Za-z0-9_.-]{1,123}")
-            ak = digest([model, alt])
-            require(ak not in alternate, "ALTERNATE_COLLISION")
-            alternate.add(ak)
-        if model in {"Project", "Competency", "TaskCatalogEntry", "AssetType", "Asset", "AssetAllocation"}:
-            require(seen == {tuple(sorted(x)) for x in MODELS[model][2]}, "MISSING_ALTERNATE_KEY")
-        relation_columns = set()
-        for ref in row["references"]:
-            fields(ref, "column identity")
-            column = ref["column"]
-            require(type(column) is str and column in RELATIONS.get(model, {}) and column not in relation_columns, "RELATION_NOT_ALLOWED")
-            relation_columns.add(column)
-            parent_key = row_key(ref["identity"])
-            require(ref["identity"]["model"] == RELATIONS[model][column], "RELATION_NOT_ALLOWED")
-            parent_value = next(iter(ref["identity"]["key"].values()))
-            identity_values = row["identity"]["key"]
-            if column in identity_values:
-                require(identity_values[column] == parent_value, "RELATION_KEY_MISMATCH")
-            for alt in row["alternate_keys"]:
-                if column in alt:
-                    require(alt[column] == parent_value, "RELATION_KEY_MISMATCH")
-            references.append((key, parent_key))
-        require(REQUIRED_RELATIONS.get(model, set()) <= relation_columns, "MISSING_RELATION")
-    require(all(parent in keys and parent != child for child, parent in references), "UNOWNED_REFERENCE")
-    probes = [row for row in plan["rows"] if row["identity"]["model"] == "CommunicationBatchRow"]
+        values = normalize_managed_values(model, row["values"])
+        require(canonical(row["identity"]) == canonical(derived_identity(model, values)), "IDENTITY_MISMATCH")
+        require(key not in by_key, "DUPLICATE_ROW")
+        require(row["expected_row_digest"] == managed_row_digest(model, values), "ROW_DIGEST_MISMATCH")
+        exact_views(row["alternate_keys"], derived_alternate_keys(model, values), "ALTERNATE_VIEW_MISMATCH")
+        exact_views(row["collision_keys"], derived_collision_keys(model, values), "COLLISION_VIEW_MISMATCH")
+        for alternate in row["alternate_keys"]:
+            signature = digest([model, alternate])
+            require(signature not in uniques, "ALTERNATE_COLLISION")
+            uniques.add(signature)
+            # These catalogue keys are bounded ASCII fixture tokens. SQL Server
+            # CI_AI can reject distinct exact spellings of the same key. Reject
+            # conservative in-plan case collisions without treating this as
+            # deployed-collation or nonfixture absence evidence. Resource
+            # multiplicity is a separate authority and is not affected.
+            if model in {"TaskCatalogEntry", "AssetType", "Asset"}:
+                conservative = digest([model, {col: val.casefold() for col, val in alternate.items()}])
+                require(conservative not in catalogue_uniques, "CATALOGUE_COLLATION_COLLISION")
+                catalogue_uniques.add(conservative)
+        for collision in row["collision_keys"]:
+            collision_groups.setdefault(digest([model, collision]), []).append(key)
+        by_key[key] = (model, values, row)
+    # Index exact canonical target values once. This is not a SQL collation
+    # index and cannot certify physical absence or uniqueness.
+    target_columns = {(parent_model, target_column)
+                      for model in MODELS
+                      for parent_model, target_column, _ in relationship_targets(model).values()}
+    targets = {}
+    for key, (model, values, _) in by_key.items():
+        for target_model, column in target_columns:
+            if model == target_model:
+                targets.setdefault((model, column, canonical(values[column])), []).append(key)
+    dependencies = {key: set() for key in by_key}
+    for key, (model, values, row) in by_key.items():
+        expected = []
+        for col, (parent_model, target_column, kind) in relationship_targets(model).items():
+            if values[col] is None:
+                continue
+            parents = targets.get((parent_model, target_column, canonical(values[col])), ())
+            require(len(parents) == 1 and parents[0] != key, "UNOWNED_REFERENCE")
+            parent_key = parents[0]
+            parent_values = by_key[parent_key][1]
+            expected.append(dict(column=col, target_column=target_column, kind=kind,
+                                 identity=derived_identity(parent_model, parent_values)))
+            dependencies[key].add(parent_key)
+        exact_views(row["references"], expected, "REFERENCE_VIEW_MISMATCH")
+    remaining = {key: set(edges) for key, edges in dependencies.items()}
+    ordered = []
+    while remaining:
+        ready = sorted(key for key, edges in remaining.items() if not edges)
+        require(bool(ready), "DEPENDENCY_CYCLE")
+        ordered.extend(ready)
+        for key in ready:
+            del remaining[key]
+        for edges in remaining.values():
+            edges.difference_update(ready)
+    return by_key, tuple(ordered), collision_groups
+
+
+# Development checkpoint: only reviewed profiles may enter structural authority.
+# Remaining profile semantics must be completed and independently tested before
+# publication; this candidate is intentionally not yet eligible for a PR update.
+REVIEWED_PROFILES = frozenset({
+    "Project", "BusinessContact", "AppUser", "ResourceClassConfig", "Competency",
+    "Resource", "ResourceCompetency", "ProjectCoManager", "CommunicationBatchRow",
+    "TaskCatalogEntry", "AssetType", "Asset", "AssetTypeCompetency",
+})
+
+
+def _null(values, *columns):
+    require(all(values[col] is None for col in columns), "UNSUPPORTED_VALUE")
+
+
+def _synthetic(value, *, nullable=False):
+    if nullable and value is None:
+        return
+    token(value, r"[Qq]869[-_][A-Za-z0-9_.-]{1,123}")
+
+
+def _synthetic_email(value):
+    if value is None:
+        return
+    # No deliverable identity. A namespace-only string can intentionally model
+    # malformed address diagnostics, not an actual external account.
+    require(re.fullmatch(r"[Qq]869[-_][A-Za-z0-9_.-]{1,123}(?:@example\.invalid)?", value)
+            is not None, "UNSAFE_EMAIL")
+
+
+def _nonnegative(value):
+    require(value is None or Decimal(value) >= 0, "INVALID_RANGE")
+
+
+def _positive(value):
+    require(value is not None and Decimal(value) > 0, "INVALID_RANGE")
+
+
+def _window(values, start, end):
+    require(values[start] is None or values[end] is None or values[start] <= values[end],
+            "INVALID_DATE_WINDOW")
+
+
+def _line_entry(values):
+    # Actual domain EnvelopeEntryIdentity.stable_key for a line with no period.
+    # Period authority is unsupported, and the v3 manifest cannot fabricate it.
+    expected = json.dumps(["LINE", values["source_request_line_id"], None],
+                          ensure_ascii=False, separators=(",", ":"))
+    require(values["approved_entry_key"] == expected, "ENTRY_KEY_MISMATCH")
+
+
+def validate_asset_origin(values, lookup):
+    """Structural origin rules; final profile/application review still required.
+
+    lookup(model, primary_key_column_value) must return an already-owned row.
+    """
+    origin = values["origin"]
+    require(origin in {"REQUEST", "SHIFT_AD_HOC", "PROJECT_DIRECT", "SEGMENT", "RESOURCE_PERIOD"},
+            "INVALID_ORIGIN")
+    require(type(values["slot_index"]) is int and values["slot_index"] >= 0, "INVALID_SLOT")
+    _null(values, "source_period_id", "approval_revision_id")
+    _window(values, "start_date", "end_date")
+    if values["usage_hours"] is not None:
+        _positive(values["usage_hours"])
+    require(values["end_date"] is not None or
+            origin == "RESOURCE_PERIOD" and values["resource_period_mode"] == "CONTINUOUS",
+            "INVALID_DATE_WINDOW")
+    if origin == "RESOURCE_PERIOD":
+        require(values["context_resource_id"] is not None and
+                values["resource_period_mode"] in {"BOUNDED", "CONTINUOUS"}, "INVALID_ORIGIN")
+        _null(values, "shift_id", "resource_requirement_id", "workforce_request_id",
+              "source_request_line_id", "approved_entry_key")
+    else:
+        require(values["project_id"] is not None, "INVALID_ORIGIN")
+        _null(values, "context_resource_id", "resource_period_mode")
+        if origin == "REQUEST":
+            _null(values, "shift_id", "resource_requirement_id")
+            require(values["workforce_request_id"] is not None and
+                    values["source_request_line_id"] is not None, "INVALID_ORIGIN")
+            request = lookup("WorkforceRequest", values["workforce_request_id"])
+            line = lookup("RequestLine", values["source_request_line_id"])
+            require(request["project_id"] == values["project_id"] and
+                    line["workforce_request_id"] == values["workforce_request_id"] and
+                    line["kind"] == "ASSET" and line["asset_type_id"] == values["asset_type_id"] and
+                    values["slot_index"] < line["slot_count"], "ORIGIN_CONTEXT_MISMATCH")
+            _line_entry(values)
+            # This is only legacy/no-revision representation. Positive captured
+            # approval is deferred to R1b and cannot be inferred from the key.
+        else:
+            _null(values, "workforce_request_id", "source_request_line_id", "approved_entry_key")
+            if origin == "SHIFT_AD_HOC":
+                require(values["shift_id"] is not None, "INVALID_ORIGIN")
+                _null(values, "resource_requirement_id")
+                shift = lookup("Shift", values["shift_id"])
+                requirement = lookup("ResourceRequirement", shift["resource_requirement_id"])
+                require(requirement["project_id"] == values["project_id"], "ORIGIN_CONTEXT_MISMATCH")
+            elif origin == "SEGMENT":
+                require(values["resource_requirement_id"] is not None, "INVALID_ORIGIN")
+                _null(values, "shift_id")
+                requirement = lookup("ResourceRequirement", values["resource_requirement_id"])
+                require(requirement["project_id"] == values["project_id"], "ORIGIN_CONTEXT_MISMATCH")
+            else:
+                _null(values, "shift_id", "resource_requirement_id")
+
+
+def _employee_scope(value, scenarios=(), *, nullable=True):
+    """Bound synthetic keys; B07 alone can intentionally contain inexact text.
+
+    Do not normalize these values or infer deployed collation equivalence.
+    The prefix remains synthetic even for the deliberate inexact cases.
+    """
+    if nullable and value is None:
+        return
+    if tuple(scenarios) == ("B07",):
+        token(value, r"[Qq]869[-_][A-Za-z0-9_.\-À-ÖØ-öø-ÿ]{1,119} {0,4}")
+    else:
+        _synthetic(value)
+
+
+def validate_model_profile(model, values, lookup, *, scenarios=(), week_start=None):
+    """Bounded reviewed profiles, with unfinished profiles explicitly blocked."""
+    if model == "BusinessContact":
+        _synthetic(values["display_name"]); _synthetic_email(values["email"])
+        _null(values, "phone")
+        require(values["version"] >= 1, "INVALID_VERSION")
+        if values["external_id"] is not None:
+            _employee_scope(values["external_id"], scenarios)
+            require(values["external_system"] in {"RESOURCEPLANNER", "ACUMATICA"} and
+                    values["external_entity"] in {"EMPLOYEE", "CONTACT", "USER"}, "INVALID_IDENTITY")
+        else:
+            _null(values, "external_system", "external_entity")
+        require(values["source"] in {"LOCAL", "ACUMATICA"}, "INVALID_SOURCE")
+    elif model == "AppUser":
+        _synthetic(values["display_name"]); _synthetic_email(values["email"])
+        require(values["roles_json"] == "[]", "OPERATIONAL_ROLES_PROHIBITED")
+        _null(values, "erp_user_id")
+        require((values["issuer"] is None) == (values["subject"] is None), "INCOMPLETE_OIDC_IDENTITY")
+        for key in ("issuer", "subject"):
+            _synthetic(values[key], nullable=True)
+        _employee_scope(values["employee_external_id"], scenarios)
+    elif model == "Project":
+        _synthetic(values["number"]); _synthetic(values["name"])
+        _null(values, "erp_external_id")
+        # The ERP manager employee key is an independent identity root, not a
+        # foreign key to a Resource or BusinessContact. Missing/ambiguous
+        # matching authority is deliberately exercisable by B-group scenarios.
+        _employee_scope(values["project_manager_external_id"], scenarios)
+        for key in ("client", "project_manager_name"):
+            _synthetic(values[key], nullable=True)
+        require(values["co_managers_version"] >= 1 and
+                values["operational_responsible_override_version"] >= 1, "INVALID_VERSION")
+        require(values["status"] == "active", "UNSUPPORTED_PROJECT_STATUS")
+    elif model == "ResourceClassConfig":
+        _synthetic(values["label"]); _nonnegative(values["average_hourly_cost_cad"])
+        require(values["version"] >= 1, "INVALID_VERSION")
+    elif model == "Competency":
+        _synthetic(values["name"]); _synthetic(values["description"], nullable=True)
+        require(values["resource_class_version"] >= 1 and values["sort_order"] >= 0, "INVALID_RANGE")
+    elif model == "Resource":
+        _synthetic(values["name"]); _synthetic_email(values["email"])
+        _employee_scope(values["external_id"], scenarios)
+        _null(values, "residence_city", "competencies", "note", "erp_status",
+              "erp_department_description", "erp_department_code", "erp_employee_class",
+              "erp_supervisor_external_id", "erp_phone", "erp_branch_code", "erp_contact_id")
+        require(values["sort_order"] >= 0, "INVALID_RANGE")
+    elif model == "CommunicationBatchRow":
+        for key in ("kind", "status", "model_version"):
+            require(values[key] == PROBE_VALUES[key], "NONOPERATIONAL_PROBE_REQUIRED")
+        sha(values["snapshot_fingerprint"])
+        require(values["project_snapshot_json"] is not None, "PROBE_PAYLOAD_REQUIRED")
+        _null(values, "prepared_by", "approved_by", "approved_at", "communicated_by",
+              "communicated_at", "cancelled_by", "cancelled_at", "drafts_provider",
+              "drafts_created_by", "drafts_created_at")
+        require(values["drafts_created_count"] == 0, "NONOPERATIONAL_PROBE_REQUIRED")
+    elif model == "TaskCatalogEntry":
+        # Local owned project-scoped task only; never an ERP-linked budget row.
+        _synthetic(values["label"])
+        # Local task codes are scoped by the exact owned Project.number, not
+        # global employee/ERP identities. Numeric and bounded textual codes
+        # are supported without manufacturing ERP TaskID provenance.
+        token(values["task_code"], r"[A-Za-z0-9_.-]{1,64}")
+        # The file-source active predicate recognizes these four aliases.
+        # Admit the explicit inactive fixture variants, not arbitrary statuses.
+        active_statuses = {"actif", "active", "ouvert", "open"}
+        status = values["status"].casefold()
+        require(status in active_statuses | {"inactif", "inactive"}, "UNSUPPORTED_TASK_STATUS")
+        require(values["active"] == (status in active_statuses), "TASK_STATUS_MISMATCH")
+        require(values["preferred_resource_version"] >= 1, "INVALID_VERSION")
+        _null(values, "erp_task_id", "billing_rule", "allocation_rule",
+              "completion_percent", "erp_created_at", "branch", "approver_name",
+              "cv_enabled", "time_entry_enabled", "expenses_enabled",
+              "account_group", "cost_code", "inventory_id", "budget_amount_cad",
+              "budget_actual_cad", "erp_budget_last_success_at", "budget_diagnostic",
+              "average_hourly_cost_cad", "budget_hours", "workforce_diagnostics")
+    elif model == "AssetType":
+        _synthetic(values["code"]); _synthetic(values["label"])
+        # ORM null and the catalogue service's canonical empty object are
+        # both non-authoritative. No arbitrary metadata/operational state.
+        require(values["metadata_json"] in (None, "{}"), "UNSUPPORTED_VALUE")
+        require(values["category"] in {"VEHICLE", "EQUIPMENT", "TOOL", "WORKCENTER"}
+                and values["occupancy_policy"] == "EXCLUSIVE_DAY"
+                and values["qualification_policy"] == "ANY_ASSIGNED_WORKFORCE",
+                "UNSUPPORTED_ASSET_POLICY")
+    elif model == "Asset":
+        _synthetic(values["code"]); _synthetic(values["label"])
+        require(values["metadata_json"] in (None, "{}"), "UNSUPPORTED_VALUE")
+        # Persisted asset and type activity are independent. A historical
+        # active asset may reference a subsequently deactivated owned type.
+    elif model == "AssetTypeCompetency":
+        # The full composite identity and both physical parents are checked by
+        # reconcile_managed_graph; there is no other persisted field. Existing
+        # memberships can remain after the competency becomes inactive.
+        pass
+    elif model == "ResourceAvailabilityRule":
+        _null(values, "legacy_id")
+        _synthetic(values["note"], nullable=True)
+        _window(values, "start_date", "end_date")
+        require(values["availability_type"] in {"Horaire standard", "Jour férié"},
+                "UNSUPPORTED_AVAILABILITY_TYPE")
+        if values["weekdays"] is not None:
+            weekdays = values["weekdays"].split(",")
+            require(len(weekdays) == len(set(weekdays)) and
+                    set(weekdays) <= {"Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"},
+                    "INVALID_WEEKDAYS")
+        if values["availability_type"] == "Horaire standard":
+            require(values["resource_id"] is not None and values["start_time"] is not None
+                    and values["end_time"] is not None and values["start_time"] < values["end_time"],
+                    "INVALID_STANDARD_SCHEDULE")
+        else:
+            _null(values, "start_time", "end_time")
+            require(values["start_date"] is not None and values["end_date"] is not None,
+                    "INVALID_HOLIDAY_WINDOW")
+            if values["resource_id"] is None:
+                # Global rules are never isolated by a synthetic ID. Bound
+                # their dates to the exclusively reserved week; physical
+                # applicability/background verification remains mandatory.
+                require(week_start is not None, "GLOBAL_RULE_SCOPE_REQUIRED")
+                week_end = (date.fromisoformat(week_start) + timedelta(days=6)).isoformat()
+                require(week_start <= values["start_date"] <= values["end_date"] <= week_end,
+                        "GLOBAL_RULE_SCOPE_REQUIRED")
+    elif model == "AvailabilityRuleResourceClass":
+        rule = lookup("ResourceAvailabilityRule", values["availability_rule_id"])
+        require(rule["availability_type"] == "Jour férié" and rule["resource_id"] is None,
+                "UNSUPPORTED_AVAILABILITY_CLASS_SCOPE")
+    elif model == "ResourceRequirement":
+        _null(values, "approval_revision_id", "approved_entry_key", "approved_request_version")
+        require(values["approval_reference_status"] in {"LEGACY_UNKNOWN", "NOT_APPLICABLE"} and
+                values["approved_contact_context_status"] != "CAPTURED" and
+                values["operational_responsibility_context_provenance"] != "APPROVAL_CAPTURE",
+                "CAPTURED_APPROVAL_DEFERRED")
+        _positive(values["planned_hours"]); _window(values, "start_date", "end_date")
+        require(values["workforce_request_id"] is not None or values["origin"] in {"QUICK_SHIFT", "AD_HOC"},
+                "INVALID_ORIGIN")
+        if values["workforce_request_id"] is not None:
+            request = lookup("WorkforceRequest", values["workforce_request_id"])
+            require(request["project_id"] == values["project_id"], "ORIGIN_CONTEXT_MISMATCH")
+        if values["source_request_line_id"] is not None:
+            line = lookup("RequestLine", values["source_request_line_id"])
+            require(line["workforce_request_id"] == values["workforce_request_id"], "ORIGIN_CONTEXT_MISMATCH")
+    elif model == "AssetRequirement":
+        validate_asset_origin(values, lookup)
+    # This gate is intentional in the recoverable development candidate.
+    # Do not remove before remaining profiles and conformance are complete.
+    require(model in REVIEWED_PROFILES, "R1A_PROFILE_REVIEW_REQUIRED")
+
+
+def validate_ownership_structure(plan):
+    """Complete structural envelope independent of approval, for journal reuse."""
+    _reject_pending_impact_document(plan)
+    fields(plan, "schema_version run_id source_head source_tree target tier scenarios week_start rows resource_multiplicity probe")
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 3, "VERSION")
+    uuid_text(plan["run_id"]); sha(plan["source_head"], 40); sha(plan["source_tree"], 40)
+    validate_target(plan["target"])
+    require(type(plan["tier"]) is str and plan["tier"] in TIERS, "PLAN_AUTHORITY")
+    require(type(plan["scenarios"]) is list and bool(plan["scenarios"]) and
+            all(type(x) is str and x in SCENARIOS for x in plan["scenarios"]) and
+            len(set(plan["scenarios"])) == len(plan["scenarios"]), "PLAN_SCENARIOS")
+    normalize_field("date", plan["week_start"])
+    require(date.fromisoformat(plan["week_start"]).weekday() == 0, "INVALID_WEEK")
+    rows, ordered, collisions = reconcile_managed_graph(plan["rows"])
+
+    def lookup(model, identity):
+        key = row_key(dict(model=model, key={MODELS[model][1][0]: identity}))
+        require(key in rows, "UNOWNED_REFERENCE")
+        return rows[key][1]
+
+    for model, values, _ in rows.values():
+        validate_model_profile(model, values, lookup, scenarios=plan["scenarios"],
+                               week_start=plan["week_start"])
+
+    # A nonunique identity scope may contain deliberately ambiguous owned rows.
+    # The exact declared group is part of the v3 manifest digest, never a waiver
+    # of future independent physical collision observations.
+    expected = []
+    for group in collisions.values():
+        if len(group) > 1:
+            # One ambiguity scenario per plan: an unrelated grant in a
+            # multi-scenario manifest cannot authorize duplicate identities.
+            require(plan["scenarios"] in (["B06"], ["B11"]), "OWNED_MULTIPLICITY_NOT_AUTHORIZED")
+            expected.append(dict(external_id=rows[group[0]][1]["external_id"],
+                                 identities=[rows[k][2]["identity"] for k in sorted(group)]))
+    exact_views(plan["resource_multiplicity"], expected, "MULTIPLICITY_VIEW_MISMATCH")
+    probes = [(values, row) for model, values, row in rows.values() if model == "CommunicationBatchRow"]
     scenarios = set(plan["scenarios"]) & PROBE_SCENARIOS
     if scenarios:
-        permit = a["probe_permit"]
-        require(permit is not None and scenarios <= set(permit["scenarios"]) and
-                plan["run_id"] == permit["run_id"] and len(probes) == 1, "PROBE_PLAN_BINDING")
-        fields(plan["probe"], "mode identity " + " ".join(PROBE_VALUES))
-        require(plan["probe"]["mode"] == permit["mode"] and
-                plan["probe"]["identity"] == probes[0]["identity"] and
-                all(plan["probe"][key] == value and type(plan["probe"][key]) is type(value)
-                    for key, value in PROBE_VALUES.items()) and not probes[0]["references"],
-                "NONOPERATIONAL_PROBE_REQUIRED")
-        require(digest(plan) == permit["manifest_digest"], "PROBE_PLAN_BINDING")
+        require(len(probes) == 1, "PROBE_PLAN_BINDING")
+        values, row = probes[0]
+        p = plan["probe"]
+        fields(p, "mode identity week_start snapshot_fingerprint payload_digest " + " ".join(PROBE_VALUES))
+        require(type(p["mode"]) is str and p["mode"] in {"ROLLBACK_ONLY", "COMMITTED_STORAGE_ONLY"} and
+                (p["mode"] != "ROLLBACK_ONLY" or scenarios <= ROLLBACK_SCENARIOS), "INVALID_PROBE_MODE")
+        require(canonical(p["identity"]) == canonical(row["identity"]) and
+                all(type(p[key]) is type(value) and p[key] == value for key, value in PROBE_VALUES.items()) and
+                p["week_start"] == values["week_start"] == plan["week_start"] and
+                p["snapshot_fingerprint"] == values["snapshot_fingerprint"] and
+                p["payload_digest"] == digest(values["project_snapshot_json"]) and
+                not row["references"], "PROBE_ROW_MISMATCH")
     else:
         require(not probes and plan["probe"] is None, "PROBE_NOT_AUTHORIZED")
-    # Local duplicate/collision checks are exact Python comparisons only. The future
-    # adapter must perform independent deployed-collation and complete FK checks.
+    return rows, ordered
+
+
+def validate_plan(a, plan, *, bound=True):
+    a = validate_approval(a)
+    rows, _ = validate_ownership_structure(plan)
+    require(plan["source_head"] == a["source_head"] and plan["source_tree"] == a["source_tree"] and
+            plan["target"] == a["target"] and plan["week_start"] == a["scope"]["week_start"] and
+            any(g["tier"] == plan["tier"] for g in a["grants"]), "PLAN_AUTHORITY")
+    require(all(dict(scenario=x, tier=plan["tier"]) in a["grants"] for x in plan["scenarios"]),
+            "PLAN_SCENARIOS")
+    for scenario in plan["scenarios"]:
+        scope_expectation(a, scenario, plan["tier"])
+    counts = {}
+    for model, _, _ in rows.values():
+        counts[model] = counts.get(model, 0) + 1
+        require(counts[model] <= a["fixture_limits"][plan["tier"]].get(model, 0), "FIXTURE_LIMIT")
+    if plan["probe"] is not None:
+        permit = a["probe_permit"]
+        scenarios = set(plan["scenarios"]) & PROBE_SCENARIOS
+        require(permit is not None and scenarios <= set(permit["scenarios"]) and
+                plan["run_id"] == permit["run_id"] and plan["probe"]["mode"] == permit["mode"] and
+                digest(plan) == permit["manifest_digest"], "PROBE_PLAN_BINDING")
     if bound:
         require(a["manifest_digest"] is not None and digest(plan) == a["manifest_digest"], "PLAN_DIGEST_MISMATCH")
-    return keys
+    return set(rows)
 
 
 def authorize_mutation(a, plan, observation, preflight, env, now, *, recovery=False):
@@ -651,17 +1659,19 @@ STATES = {
 
 
 def initial_journal(plan):
+    validate_ownership_structure(plan)
     return dict(schema_version=1, plan_digest=digest(plan), run_id=plan["run_id"], revision=0,
                 state="PLANNED", owned=[], pending=[], uncertain=False, history=[])
 
 
 def validate_journal(plan, journal):
+    rows, _ = validate_ownership_structure(plan)
     fields(journal, "schema_version plan_digest run_id revision state owned pending uncertain history")
     require(type(journal["schema_version"]) is int and journal["schema_version"] == 1 and
             journal["plan_digest"] == digest(plan) and journal["run_id"] == plan["run_id"] and
             type(journal["revision"]) is int and journal["revision"] >= 0 and
             type(journal["state"]) is str and journal["state"] in STATES, "JOURNAL_BINDING")
-    keys = {row_key(r["identity"]) for r in plan["rows"]}
+    keys = set(rows)
     for name in ("owned", "pending"):
         values = journal[name]
         require(type(values) is list and all(type(k) is str and k in keys for k in values) and
@@ -1017,3 +2027,501 @@ def sql_metric_record(family, transaction_id, binds, seconds):
     number(seconds, positive=False)
     return dict(schema_version=1, execution_mode="OFFLINE_ONLY", statement_family=family,
                 transaction_id=transaction_id, total_binds=binds, elapsed_seconds=seconds)
+
+
+# C1b.1: standalone, offline availability impact. No execution-authority
+# entry point calls these helpers until a separately accepted binding phase.
+AVAILABILITY_IMPACT_CONTRACT = "Q869_AVAILABILITY_IMPACT_1"
+_IMPACT_RULE = "ResourceAvailabilityRule"
+_IMPACT_ASSOC = "AvailabilityRuleResourceClass"
+_IMPACT_STAGES = ("BASELINE", "SETUP", "WRITER", "CLEANUP")
+_IMPACT_CONTEXT = {"Resource", "ResourceClassConfig", "BusinessContact"}
+_IMPACT_OPERATIONS = {
+    "SETUP": {"ADD_CONTEXT", "ADD_RULE", "ADD_MEMBERSHIP", "ACTIVATE_RULE"},
+    "WRITER": {"ADD_RULE", "REMOVE_RULE", "ADD_MEMBERSHIP", "REMOVE_MEMBERSHIP",
+               "ACTIVATE_RULE", "DEACTIVATE_RULE", "CHANGE_RULE_DATES",
+               "CHANGE_RULE_RESOURCE", "CHANGE_RESOURCE_CLASS"},
+    "CLEANUP": {"REMOVE_CONTEXT", "REMOVE_RULE", "REMOVE_MEMBERSHIP", "DEACTIVATE_RULE"},
+}
+
+
+def _impact_sorted(items):
+    return sorted(items, key=canonical)
+
+
+def _impact_state_ref(state):
+    return dict(identity=state["identity"], state_digest=state["state_digest"])
+
+
+def _impact_state_identity(identity):
+    fields(identity, "scenario tier stage ordinal")
+    require(type(identity["scenario"]) is str and identity["scenario"] in SCENARIOS and
+            type(identity["tier"]) is str and identity["tier"] in TIERS and
+            type(identity["stage"]) is str and identity["stage"] in _IMPACT_STAGES and
+            type(identity["ordinal"]) is int and identity["ordinal"] >= 0,
+            "INVALID_IMPACT_STATE")
+
+
+def _impact_rule_view(values, row, associations, state_ref):
+    """Applicability from managed values, not from a supplied selector."""
+    _null(values, "legacy_id")
+    _synthetic(values["note"], nullable=True)
+    _window(values, "start_date", "end_date")
+    kind = values["availability_type"]
+    require(kind in {"Horaire standard", "Jour férié"}, "UNSUPPORTED_AVAILABILITY_TYPE")
+    if values["weekdays"] is not None:
+        weekdays = values["weekdays"].split(",")
+        require(len(weekdays) == len(set(weekdays)) and
+                set(weekdays) <= {"Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"},
+                "INVALID_WEEKDAYS")
+    rid = values["resource_id"]
+    if kind == "Horaire standard":
+        require(rid is not None and not associations and
+                values["start_time"] is not None and values["end_time"] is not None and
+                values["start_time"] != values["end_time"], "INVALID_STANDARD_SCHEDULE")
+        # The actual domain supports overnight schedules. Calendar scope is
+        # still the rule's exact inclusive date envelope, not clock arithmetic.
+    else:
+        _null(values, "start_time", "end_time")
+        require(values["start_date"] is not None and values["end_date"] is not None,
+                "INVALID_HOLIDAY_WINDOW")
+    require(not (rid is not None and associations), "UNSUPPORTED_AVAILABILITY_CLASS_SCOPE")
+    if rid is not None:
+        selector = dict(kind="RESOURCE", resource_id=rid)
+    elif associations:
+        selector = dict(kind="RESOURCE_CLASSES",
+                        class_codes=sorted(x["key"]["resource_class_code"] for x in associations))
+    else:
+        selector = dict(kind="ALL_RESOURCES")
+    return dict(state=state_ref, identity=row["identity"], row_digest=row["expected_row_digest"],
+                active=values["active"], availability_type=kind, start_date=values["start_date"],
+                end_date=values["end_date"], resource_id=rid, associations=associations,
+                weekdays=values["weekdays"], start_time=values["start_time"],
+                end_time=values["end_time"], selector=selector)
+
+
+def _impact_graph(state, week_start):
+    fields(state, "identity rows rule_presence association_groups resource_multiplicity")
+    identity = state["identity"]
+    _impact_state_identity(identity)
+    require(type(state["rows"]) is list, "INVALID_IMPACT_ROWS")
+    # An explicitly empty graph is meaningful for baseline/cleanup. Reuse the
+    # unchanged nonempty managed-row graph validator for every populated state.
+    rows, _, collisions = reconcile_managed_graph(state["rows"]) if state["rows"] else ({}, (), {})
+    require(all(model in REVIEWED_PROFILES | {_IMPACT_RULE, _IMPACT_ASSOC}
+                for model, _, _ in rows.values()), "IMPACT_MODEL_NOT_REVIEWED")
+
+    def lookup(model, value):
+        key = row_key(dict(model=model, key={MODELS[model][1][0]: value}))
+        require(key in rows, "UNOWNED_REFERENCE")
+        return rows[key][1]
+
+    groups = {values["id"]: [] for model, values, _ in rows.values() if model == _IMPACT_RULE}
+    for model, values, row in rows.values():
+        if model == _IMPACT_ASSOC:
+            groups[values["availability_rule_id"]].append(row["identity"])
+        elif model != _IMPACT_RULE:
+            validate_model_profile(model, values, lookup, scenarios=[identity["scenario"]],
+                                   week_start=week_start)
+    groups = {rid: _impact_sorted(items) for rid, items in groups.items()}
+    expected_groups = _impact_sorted(dict(rule=dict(model=_IMPACT_RULE, key=dict(id=rid)),
+                                          associations=items) for rid, items in groups.items())
+    require(type(state["association_groups"]) is list, "IMPACT_ASSOCIATIONS_REQUIRED")
+    supplied_groups = []
+    for group in state["association_groups"]:
+        fields(group, "rule associations")
+        require(type(group["associations"]) is list, "IMPACT_ASSOCIATIONS_REQUIRED")
+        supplied_groups.append(dict(rule=group["rule"], associations=_impact_sorted(group["associations"])))
+    exact_views(supplied_groups, expected_groups, "IMPACT_ASSOCIATION_MISMATCH")
+    multiplicity = []
+    for group in collisions.values():
+        if len(group) > 1:
+            require(identity["scenario"] in {"B06", "B11"}, "OWNED_MULTIPLICITY_NOT_AUTHORIZED")
+            multiplicity.append(dict(external_id=rows[group[0]][1]["external_id"],
+                                     identities=[rows[k][2]["identity"] for k in sorted(group)]))
+    exact_views(state["resource_multiplicity"], multiplicity, "MULTIPLICITY_VIEW_MISMATCH")
+    # Canonicalize only the lists that are existing set-valued checked views.
+    normalized_rows = {}
+    for key, (_, _, row) in rows.items():
+        normalized_rows[key] = dict(row, **{name: _impact_sorted(row[name])
+            for name in ("alternate_keys", "collision_keys", "references")})
+    return normalized_rows, groups, expected_groups, _impact_sorted(multiplicity)
+
+
+def _impact_change(before, after):
+    """Classify an exact row delta; no mixed operation or arbitrary predicate."""
+    row = after if after is not None else before
+    model = row["identity"]["model"]
+    if before is None or after is None:
+        prefix = "ADD_" if before is None else "REMOVE_"
+        suffix = ("RULE" if model == _IMPACT_RULE else "MEMBERSHIP" if model == _IMPACT_ASSOC
+                  else "CONTEXT" if model in _IMPACT_CONTEXT else None)
+        require(suffix is not None, "UNSUPPORTED_IMPACT_TRANSITION")
+        return prefix + suffix, []
+    old, new = before["values"], after["values"]
+    changed = sorted(k for k in old if canonical(old[k]) != canonical(new[k]))
+    semantic = set(changed) - {"updated_at"}
+    require(bool(semantic) and ("updated_at" not in changed or old["updated_at"] <= new["updated_at"]),
+            "UNSUPPORTED_IMPACT_TRANSITION")
+    if model == _IMPACT_RULE:
+        if semantic == {"active"}:
+            operation = "ACTIVATE_RULE" if new["active"] else "DEACTIVATE_RULE"
+        elif semantic <= {"start_date", "end_date"}:
+            operation = "CHANGE_RULE_DATES"
+        elif semantic == {"resource_id"}:
+            operation = "CHANGE_RULE_RESOURCE"
+        else:
+            raise SafetyError("UNSUPPORTED_IMPACT_TRANSITION")
+    elif model == "Resource" and semantic == {"resource_class"}:
+        operation = "CHANGE_RESOURCE_CLASS"
+    else:
+        raise SafetyError("UNSUPPORTED_IMPACT_TRANSITION")
+    return operation, changed
+
+
+def _impact_transition(before, after, old_rows, new_rows):
+    changes, operations, class_changes = [], set(), []
+    for key in sorted(old_rows.keys() | new_rows.keys()):
+        old, new = old_rows.get(key), new_rows.get(key)
+        if old == new:
+            continue
+        operation, changed = _impact_change(old, new)
+        operations.add(operation)
+        row = new if new is not None else old
+        changes.append(dict(identity=row["identity"],
+                            before_digest=None if old is None else old["expected_row_digest"],
+                            after_digest=None if new is None else new["expected_row_digest"],
+                            changed_fields=changed))
+        if operation == "CHANGE_RESOURCE_CLASS":
+            class_changes.append(dict(resource_id=row["values"]["id"],
+                                      before_class=old["values"]["resource_class"],
+                                      after_class=new["values"]["resource_class"]))
+    require(len(operations) == 1, "MIXED_OR_EMPTY_IMPACT_TRANSITION")
+    operation = next(iter(operations))
+    require(operation in _IMPACT_OPERATIONS[after["identity"]["stage"]],
+            "UNSUPPORTED_IMPACT_TRANSITION")
+    # Every edge is homogeneous. Membership removal+addition, rule creation
+    # plus membership creation, or resource reassignment plus membership
+    # changes must use separate states. The endpoint union bounds any subset
+    # of these exact row-image operations, NOT arbitrary partial field writes.
+    # A future adapter must prove each changed row is visible only as its
+    # declared before/after image (including both date bounds together), or
+    # represent additional intermediate states and obtain renewed authority.
+    # This is a required obligation, never a claim of observed atomicity.
+    return dict(before=_impact_state_ref(before), after=_impact_state_ref(after),
+                operation=operation, changes=changes, resource_class_changes=class_changes,
+                visibility_requirement="EXACT_ROW_IMAGES_REQUIRED", physical_visibility="UNVERIFIED")
+
+
+def derive_availability_impact(week_start, states):
+    """Canonical checked offline graph/state/transition views, not a permit.
+
+    Each path has exact scenario/tier/stage/ordinal identities; baseline and
+    final cleanup have the same graph and no managed availability rules.
+    Explicit rule presence and association groups are checked independently of
+    list order. Future C1b.2 must bind all paths/rows to the approved manifest,
+    expectations, background catalogue and actual reservation.
+    """
+    normalize_field("date", week_start)
+    week = date.fromisoformat(week_start)
+    require(week.weekday() == 0 and week.toordinal() <= date.max.toordinal() - 6, "INVALID_WEEK")
+    require(type(states) is list and bool(states), "IMPACT_STATES_REQUIRED")
+    paths = {}
+    for state in states:
+        rows, groups, association_groups, multiplicity = _impact_graph(state, week_start)
+        identity = state["identity"]
+        pair = (identity["scenario"], identity["tier"])
+        path = paths.setdefault(pair, {})
+        require(identity["ordinal"] not in path, "DUPLICATE_IMPACT_STATE")
+        path[identity["ordinal"]] = (state, rows, groups, association_groups, multiplicity)
+    normalized, applicability, transitions, regions = [], [], [], {}
+
+    def add_region(start, end, selector, provenance):
+        # Exact interval/selector pairs are the canonical union; group equal
+        # pairs, retain distinct overlapping regions and every provenance.
+        # Never combine dates independently from their resource selector.
+        region = dict(start_date=start, end_date=end, selector=selector)
+        key = canonical(region)
+        entry = regions.setdefault(key, dict(region, provenance=[]))
+        entry["provenance"].append(provenance)
+
+    for pair, path in sorted(paths.items()):
+        require(sorted(path) == list(range(len(path))), "INCOMPLETE_IMPACT_PATH")
+        sequence = [path[n] for n in range(len(path))]
+        stages = [entry[0]["identity"]["stage"] for entry in sequence]
+        require(stages[0] == "BASELINE" and stages.count("BASELINE") == 1 and
+                stages == sorted(stages, key=_IMPACT_STAGES.index) and
+                (len(stages) == 1 or stages[1] == "SETUP" and stages[-1] == "CLEANUP"),
+                "INVALID_IMPACT_PATH")
+        require(not sequence[0][2] and not sequence[-1][2] and
+                sequence[0][1] == sequence[-1][1], "IMPACT_CLEANUP_MISMATCH")
+        # The runbook's G10 is the generic bounded-writer scenario. Other
+        # scenario grants (including read-only C08) do not establish an
+        # availability writer path. This is a structural restriction only;
+        # even G10 requires later scenario-specific operational approval.
+        require("WRITER" not in stages or pair[0] == "G10", "IMPACT_WRITER_SCENARIO_REQUIRED")
+        universe = sorted({rid for _, _, groups, _, _ in sequence for rid in groups})
+        previous = None
+        for state, rows, groups, association_groups, multiplicity in sequence:
+            presence = [dict(identity=dict(model=_IMPACT_RULE, key=dict(id=rid)),
+                             present=rid in groups) for rid in universe]
+            exact_views(state["rule_presence"], presence, "IMPACT_PRESENCE_MISMATCH")
+            image = dict(identity=state["identity"], rows=[rows[k] for k in sorted(rows)],
+                         rule_presence=presence, association_groups=association_groups,
+                         resource_multiplicity=multiplicity)
+            image["state_digest"] = digest(image)
+            normalized.append(image)
+            state_ref = _impact_state_ref(image)
+            for rid, associations in sorted(groups.items()):
+                rule = rows[row_key(dict(model=_IMPACT_RULE, key=dict(id=rid)))]
+                view = _impact_rule_view(rule["values"], rule, associations, state_ref)
+                applicability.append(view)
+                if view["active"]:
+                    add_region(view["start_date"], view["end_date"], view["selector"],
+                               dict(kind="RULE", state=state_ref, rule=view["identity"],
+                                    row_digest=view["row_digest"]))
+            if previous is not None:
+                before, old_rows = previous
+                transition = _impact_transition(before, image, old_rows, rows)
+                transitions.append(transition)
+                for change in transition["resource_class_changes"]:
+                    # A changed owned resource may encounter background class
+                    # holidays at any date. Until independently inventoried,
+                    # reserve the conservative full-range resource obligation;
+                    # this is NOT physical ownership or permission.
+                    add_region(None, None, dict(kind="RESOURCE", resource_id=change["resource_id"]),
+                               dict(kind="RESOURCE_CLASS_CHANGE", before=transition["before"],
+                                    after=transition["after"], change=change))
+            previous = (image, rows)
+    for region in regions.values():
+        region["provenance"] = _impact_sorted(region["provenance"])
+    block = dict(contract=AVAILABILITY_IMPACT_CONTRACT, week_start=week_start,
+                week_end=(week + timedelta(days=6)).isoformat(),
+                catalogue=dict(mode="ALL_ACTIVE_RULES", associations="COMPLETE",
+                               date_filter=None, resource_filter=None, class_filter=None),
+                operational_authority="DEFERRED_TO_C1B_2",
+                states=normalized, transitions=transitions, rule_applicability=_impact_sorted(applicability),
+                regions=[regions[k] for k in sorted(regions)])
+    # Detach all nested values from caller-owned mutable state before hashing.
+    return json.loads(canonical(block))
+
+
+def validate_availability_impact(impact):
+    """Require the exact complete canonical derived block, including digests."""
+    fields(impact, "contract week_start week_end catalogue operational_authority states transitions rule_applicability regions")
+    require(impact["contract"] == AVAILABILITY_IMPACT_CONTRACT, "IMPACT_CONTRACT")
+    require(type(impact["states"]) is list, "IMPACT_STATES_REQUIRED")
+    states = []
+    for state in impact["states"]:
+        fields(state, "identity rows rule_presence association_groups resource_multiplicity state_digest")
+        sha(state["state_digest"])
+        states.append({k: v for k, v in state.items() if k != "state_digest"})
+    expected = derive_availability_impact(impact["week_start"], states)
+    require(canonical(impact) == canonical(expected), "IMPACT_VIEW_MISMATCH")
+    return expected
+
+
+AVAILABILITY_SCENARIO_REQUIREMENTS_CONTRACT = "Q869_AVAILABILITY_SCENARIO_REQUIREMENTS_1"
+
+# Independent, repository-defined minimum obligations from runbook C08 and
+# the accepted availability batching regression. Requested batch sizes are
+# not the number of active rows in a state or the full observed catalogue.
+_C08_BATCH_BOUNDARIES = (899, 900, 901, 1802)
+_C08_REQUIRED_SHAPES = (
+    "ACTIVE_GLOBAL_EMPTY_GROUP", "ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS",
+    "ACTIVE_OUT_OF_WEEK_HOLIDAY",
+)
+
+
+def availability_scenario_case_requirements(scenario):
+    """Known requirements, not a fixture compiler or per-tier case allocation."""
+    require(type(scenario) is str and scenario in SCENARIOS, "INVALID_GRANT")
+    if scenario == "C08":
+        return dict(batch_boundaries=list(_C08_BATCH_BOUNDARIES),
+                    fixture_shapes=list(_C08_REQUIRED_SHAPES),
+                    assertion_requirements=["SQL_ORDERED_GROUPS", "COMPLETE_MEMBERSHIP_COVERAGE"])
+    # Unknown must not mean there are no required cases.
+    return None
+
+
+def _availability_known_shape_gaps(impact, pair):
+    if pair[0] != "C08":
+        return []
+    found = set()
+    for view in impact["rule_applicability"]:
+        identity = view["state"]["identity"]
+        if (identity["scenario"], identity["tier"]) != pair or not view["active"]:
+            continue
+        if view["availability_type"] != "Jour férié":
+            continue
+        if view["selector"]["kind"] == "ALL_RESOURCES" and not view["associations"]:
+            found.add("ACTIVE_GLOBAL_EMPTY_GROUP")
+        if view["selector"]["kind"] == "RESOURCE_CLASSES" and len(view["associations"]) > 1:
+            found.add("ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS")
+        if view["start_date"] < impact["week_start"] or view["end_date"] > impact["week_end"]:
+            found.add("ACTIVE_OUT_OF_WEEK_HOLIDAY")
+    return sorted(set(_C08_REQUIRED_SHAPES) - found)
+
+
+def _validate_availability_scenario_requirements(impact, requirements, approval_ref):
+    """Compare separately specified exact paths against a validated impact.
+
+    This checks a proposed independent requirement inventory; it cannot attest
+    to who prepared it, compiler completeness, physical execution, or review.
+    Until mandatory case-to-tier assignments and full fixture specifications
+    are independently available, every path remains explicitly BLOCKED.
+    """
+    fields(requirements, "contract approval_ref paths")
+    require(requirements["contract"] == AVAILABILITY_SCENARIO_REQUIREMENTS_CONTRACT,
+            "SCENARIO_REQUIREMENTS_CONTRACT")
+    require(requirements["approval_ref"] == approval_ref, "SCENARIO_REQUIREMENTS_APPROVAL")
+    token(approval_ref)
+    require(type(requirements["paths"]) is list, "SCENARIO_REQUIREMENTS_PATHS")
+    states_by_pair, transitions_by_pair = {}, {}
+    for state in impact["states"]:
+        identity = state["identity"]
+        pair = (identity["scenario"], identity["tier"])
+        states_by_pair.setdefault(pair, []).append(dict(
+            identity=identity, state_digest=state["state_digest"],
+            managed_images=_impact_sorted([dict(identity=row["identity"],
+                row_digest=row["expected_row_digest"]) for row in state["rows"]])))
+    for transition in impact["transitions"]:
+        identity = transition["before"]["identity"]
+        pair = (identity["scenario"], identity["tier"])
+        transitions_by_pair.setdefault(pair, []).append(transition)
+    seen, results = set(), []
+    for path in requirements["paths"]:
+        fields(path, "scenario tier disposition reason case_requirements required_states required_transitions")
+        pair = (path["scenario"], path["tier"])
+        require(all(type(x) is str for x in pair) and pair in states_by_pair and pair not in seen,
+                "SCENARIO_REQUIREMENTS_PATHS")
+        seen.add(pair)
+        require(path["disposition"] == "BLOCKED" and
+                path["reason"] == "INDEPENDENT_COMPILER_REQUIREMENTS_UNAVAILABLE",
+                "SCENARIO_REQUIREMENTS_NOT_AUTHORIZED")
+        require(canonical(path["case_requirements"]) ==
+                canonical(availability_scenario_case_requirements(pair[0])),
+                "SCENARIO_CASE_REQUIREMENTS_MISMATCH")
+        # Compare complete independent path requirements, not just the
+        # supplied graph's internal consistency or a caller's matching digest.
+        exact_views(path["required_states"], states_by_pair[pair],
+                    "REQUIRED_STATE_OR_IMAGE_MISMATCH")
+        exact_views(path["required_transitions"], transitions_by_pair.get(pair, []),
+                    "REQUIRED_TRANSITION_MISMATCH")
+        results.append(dict(scenario=pair[0], tier=pair[1], disposition="BLOCKED",
+                            reason=path["reason"],
+                            missing_known_shapes=_availability_known_shape_gaps(impact, pair)))
+    require(seen == set(states_by_pair), "SCENARIO_REQUIREMENTS_PATHS")
+    return json.loads(canonical(_impact_sorted(results)))
+
+
+def validate_availability_scenario_requirements(impact, requirements, approval_ref):
+    """Offline comparison only, with explicit unresolved case completeness."""
+    return _validate_availability_scenario_requirements(
+        validate_availability_impact(impact), requirements, approval_ref)
+
+
+def validate_availability_manifest_binding(approval, plan):
+    """Partial C1b.2a offline binding, NOT an amended approval or plan validator.
+
+    The full canonical block is approved verbatim and covered by the exact
+    manifest digest. The manifest is the identity universe; its representative
+    image for each identity must occur in the approved state graphs. Changed
+    images are explicitly included in those graphs, not inferred from a row
+    key or accepted as physical ownership.
+
+    A separate proposed exact scenario requirement inventory is mandatory and
+    bound verbatim. Until independent compiler completeness, outcome expectations
+    and preservation authority are established, every applicable grant is BLOCKED.
+    No successful return supplies execution, reservation, recovery, probe or
+    restart authority. The old authority entry points reject these documents.
+    """
+    fields(plan, "schema_version run_id source_head source_tree target tier scenarios week_start rows resource_multiplicity probe availability_impact scenario_requirements")
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 3, "VERSION")
+    require(type(approval) is dict and {"availability_impact", "scenario_requirements"} <= approval.keys(),
+            "IMPACT_APPROVAL_REQUIRED")
+    # Check the unchanged approval fields internally. This is not conversion
+    # or rebinding: the full amended document remains the only input to this
+    # binding check, and its manifest digest is never recomputed or replaced.
+    old_fields = validate_approval({k: v for k, v in approval.items()
+                                    if k not in {"availability_impact", "scenario_requirements"}})
+    uuid_text(plan["run_id"]); sha(plan["source_head"], 40); sha(plan["source_tree"], 40)
+    validate_target(plan["target"])
+    require(type(plan["tier"]) is str and plan["tier"] in TIERS, "PLAN_AUTHORITY")
+    require(type(plan["scenarios"]) is list and bool(plan["scenarios"]) and
+            all(type(x) is str and x in SCENARIOS for x in plan["scenarios"]) and
+            len(set(plan["scenarios"])) == len(plan["scenarios"]), "PLAN_SCENARIOS")
+    require(plan["source_head"] == old_fields["source_head"] and
+            plan["source_tree"] == old_fields["source_tree"] and
+            plan["target"] == old_fields["target"] and
+            plan["week_start"] == old_fields["scope"]["week_start"], "PLAN_AUTHORITY")
+    planned = {(scenario, plan["tier"]) for scenario in plan["scenarios"]}
+    granted = {(g["scenario"], g["tier"]) for g in old_fields["grants"]}
+    # This incomplete checkpoint deliberately permits no unrelated grants and
+    # no probe authority; broader composition belongs to later integration.
+    require(planned == granted, "IMPACT_GRANT_MISMATCH")
+    require(plan["probe"] is None and old_fields["probe_permit"] is None and
+            not (set(plan["scenarios"]) & PROBE_SCENARIOS), "C1B2B_PROBE_DEFERRED")
+    require(old_fields["manifest_digest"] is not None and
+            old_fields["manifest_digest"] == digest(plan), "PLAN_DIGEST_MISMATCH")
+
+    impact = validate_availability_impact(plan["availability_impact"])
+    require(canonical(approval["availability_impact"]) == canonical(impact),
+            "IMPACT_APPROVAL_MISMATCH")
+    require(impact["week_start"] == plan["week_start"], "IMPACT_WEEK_MISMATCH")
+    paths = {(state["identity"]["scenario"], state["identity"]["tier"])
+             for state in impact["states"]}
+    require(paths == planned, "IMPACT_SCENARIO_PATH_MISMATCH")
+
+    rows, _, collisions = reconcile_managed_graph(plan["rows"])
+    require(all(model in REVIEWED_PROFILES | {_IMPACT_RULE, _IMPACT_ASSOC} and
+                model != "CommunicationBatchRow" for model, _, _ in rows.values()),
+            "IMPACT_MODEL_NOT_REVIEWED")
+    counts = {}
+    for model, _, _ in rows.values():
+        counts[model] = counts.get(model, 0) + 1
+        require(counts[model] <= old_fields["fixture_limits"][plan["tier"]].get(model, 0),
+                "FIXTURE_LIMIT")
+    multiplicity = []
+    for group in collisions.values():
+        if len(group) > 1:
+            require(plan["scenarios"] in (["B06"], ["B11"]), "OWNED_MULTIPLICITY_NOT_AUTHORIZED")
+            multiplicity.append(dict(external_id=rows[group[0]][1]["external_id"],
+                                     identities=[rows[k][2]["identity"] for k in sorted(group)]))
+    exact_views(plan["resource_multiplicity"], multiplicity, "MULTIPLICITY_VIEW_MISMATCH")
+
+    manifest_images = {
+        key: canonical(dict(row, **{name: _impact_sorted(row[name])
+                   for name in ("alternate_keys", "collision_keys", "references")}))
+        for key, (_, _, row) in rows.items()
+    }
+    seen, exact_images = set(), set()
+    for state in impact["states"]:
+        for row in state["rows"]:
+            key = row_key(row["identity"])
+            require(key in manifest_images, "IMPACT_MANIFEST_IDENTITY_MISMATCH")
+            seen.add(key)
+            if canonical(row) == manifest_images[key]:
+                exact_images.add(key)
+    require(seen == set(rows), "IMPACT_MANIFEST_IDENTITY_MISMATCH")
+    require(exact_images == set(rows), "IMPACT_MANIFEST_IMAGE_MISMATCH")
+    # Each transition is derived from the complete states by the existing
+    # validator; do not create a second mutable image or ownership inventory.
+
+    require(canonical(approval["scenario_requirements"]) == canonical(plan["scenario_requirements"]),
+            "SCENARIO_REQUIREMENTS_APPROVAL_MISMATCH")
+    _validate_availability_scenario_requirements(impact, plan["scenario_requirements"],
+                                                 old_fields["approval_ref"])
+
+    global_paths = {
+        (view["state"]["identity"]["scenario"], view["state"]["identity"]["tier"])
+        for view in impact["rule_applicability"]
+        if view["active"] and view["selector"]["kind"] == "ALL_RESOURCES"
+    }
+    for item in old_fields["scope"]["expectations"]:
+        pair = (item["scenario"], item["tier"])
+        if pair in global_paths:
+            require(item["status"] == "BLOCKED", "GLOBAL_OPERATIONAL_AUTHORITY_REQUIRED")
+        # A graph alone cannot establish independently specified scenario
+        # completeness or independent outcome/preservation expectations.
+        require(item["status"] == "BLOCKED", "C1B2A_INDEPENDENT_EXPECTATIONS_DEFERRED")

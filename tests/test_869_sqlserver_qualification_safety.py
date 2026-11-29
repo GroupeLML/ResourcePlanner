@@ -28,7 +28,7 @@ def prior_review(ch):
 
 
 def approval():
-    return dict(schema_version=2, source_head="a"*40, source_tree="b"*40,
+    return dict(schema_version=3, source_head="a"*40, source_tree="b"*40,
                 protected=dict(s.PROTECTED),
                 target=dict(server="fixture-host", database="q869_test", classification="DEDICATED_ISOLATED"),
                 routing=dict(host="fixture-host", port=None),
@@ -62,12 +62,88 @@ def approval():
                 probe_permit=None)
 
 
+STAMP = "2030-01-01T12:00:00Z"
+CONTACT_ID = "33333333-3333-4333-8333-333333333333"
+USER_ID = "44444444-4444-4444-8444-444444444444"
+RESOURCE_ID = "55555555-5555-4555-8555-555555555555"
+COMPETENCY_ID = "66666666-6666-4666-8666-666666666666"
+REQUIREMENT_ID = "77777777-7777-4777-8777-777777777777"
+
+
+def managed_row(model, values, references=()):
+    return dict(identity=s.derived_identity(model, values), values=values,
+                alternate_keys=s.derived_alternate_keys(model, values),
+                collision_keys=s.derived_collision_keys(model, values),
+                references=list(references),
+                expected_row_digest=s.managed_row_digest(model, values))
+
+
+def ref(column, parent, target_column="id", kind="PHYSICAL"):
+    return dict(column=column, target_column=target_column, kind=kind,
+                identity=copy.deepcopy(parent["identity"]))
+
+
+def project_values():
+    return dict(id=ROW_ID, erp_external_id=None, number="Q869-project", name="Q869-project",
+                client=None, project_manager_external_id=None, project_manager_name=None,
+                project_manager_contact_id=None, operational_responsible_override_contact_id=None,
+                operational_responsible_override_version=1, co_managers_version=1,
+                status="active", created_at=STAMP, updated_at=STAMP)
+
+
 def plan(a):
-    return dict(schema_version=2, run_id=RUN_ID, source_head=a["source_head"],
-                target=copy.deepcopy(a["target"]), tier="T0", scenarios=["A06"],
-                rows=[dict(identity=dict(model="Project", key=dict(id=ROW_ID)),
-                           alternate_keys=[dict(number="Q869-project")],
-                           expected_row_digest=s.digest({"synthetic": True}), references=[])], probe=None)
+    return dict(schema_version=3, run_id=RUN_ID, source_head=a["source_head"],
+                source_tree=a["source_tree"], target=copy.deepcopy(a["target"]),
+                tier="T0", scenarios=["A06"], week_start=a["scope"]["week_start"],
+                rows=[managed_row("Project", project_values())], resource_multiplicity=[], probe=None)
+
+
+def contact_values(**overrides):
+    return dict(dict(id=CONTACT_ID, display_name="Q869-contact", email=None, phone=None,
+                     active=True, source="LOCAL", external_system=None, external_entity=None,
+                     external_id=None, version=1, created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def user_values(**overrides):
+    return dict(dict(id=USER_ID, issuer=None, subject=None, display_name="Q869-user",
+                     email=None, employee_external_id=None, erp_user_id=None,
+                     business_contact_id=None, roles_json="[]", active=True,
+                     created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def competency_values(**overrides):
+    return dict(dict(id=COMPETENCY_ID, name="Q869-competency", description=None, active=True,
+                     sort_order=0, resource_class_code=None, resource_class_version=1,
+                     created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def requirement_values(**overrides):
+    return dict(dict(id=REQUIREMENT_ID, legacy_segment_id=None, project_id=ROW_ID,
+                     workforce_request_id=None, source_request_line_id=None, approved_task_catalog_item_id=None,
+                     approved_operational_responsible_override_contact_id=None,
+                     operational_responsible_override_contact_id=None,
+                     captured_operational_responsible_contact_id=None,
+                     captured_operational_responsible_source_type=None,
+                     captured_operational_responsible_source_entity_id=None,
+                     captured_operational_responsible_status=None,
+                     captured_operational_responsible_diagnostics=None,
+                     operational_responsibility_context_provenance="LEGACY_UNKNOWN",
+                     operational_responsibility_context_version=None, approved_request_version=None,
+                     approved_contact_context_status="NOT_APPLICABLE", approval_revision_id=None,
+                     approved_entry_key=None, approval_reference_status="NOT_APPLICABLE",
+                     assigned_resource_id=None, start_date="2030-01-07", end_date="2030-01-07",
+                     planned_hours="8.00", desired_active_days=1, load_profile="UNIFORM",
+                     status="Planifié", description=None, source_effort_id=None,
+                     required_resource_class=None, required_competency=None, required_competency_id=None,
+                     planning_type="Flexible", priority="Normale", outside_standard_hours_allowed=False,
+                     confirmation="Confirmée", confirmation_overridden=False, origin="AD_HOC",
+                     created_by_external_id=None, created_by_name=None, created_at=STAMP,
+                     updated_at=STAMP), **overrides)
+
+
+def reimage(row, values=None, references=None):
+    return managed_row(row["identity"]["model"], values if values is not None else row["values"],
+                       row["references"] if references is None else references)
 
 
 def source(a):
@@ -79,7 +155,7 @@ def env():
 
 
 def preflight(a):
-    return dict(schema_version=2, approval_digest=s.digest(a), target=copy.deepcopy(a["target"]), version=a["prerequisites"]["version"],
+    return dict(schema_version=3, approval_digest=s.digest(a), target=copy.deepcopy(a["target"]), version=a["prerequisites"]["version"],
                 edition="Standard", compatibility=140, collation="SQL_Latin1_General_CP1_CI_AI",
                 snapshot="ON", rcsi=False, recovery="FULL", alembic_revision="revision",
                 python="3.12.14", sqlalchemy="2.0.52", pyodbc="5.3.0", alembic="1.19.1",
@@ -130,10 +206,18 @@ def probe_case(mode="COMMITTED_STORAGE_ONLY", scenario="F01"):
     a, p, e = populated()
     configure_grant(a, scenario)
     p["scenarios"] = [scenario]
-    identity = dict(model="CommunicationBatchRow", key=dict(id=RUN_ID))
-    p["rows"].append(dict(identity=identity, alternate_keys=[], references=[],
-                          expected_row_digest=s.digest({"synthetic_probe": True})))
-    p["probe"] = dict(mode=mode, identity=identity, **s.PROBE_VALUES)
+    values = dict(id=RUN_ID, week_start=p["week_start"], kind=s.PROBE_VALUES["kind"],
+                  snapshot_fingerprint="7"*64, status=s.PROBE_VALUES["status"],
+                  prepared_by=None, prepared_at=STAMP, approved_by=None, approved_at=None,
+                  communicated_by=None, communicated_at=None, cancelled_by=None, cancelled_at=None,
+                  drafts_provider=None, drafts_created_count=0, drafts_created_by=None,
+                  drafts_created_at=None, model_version=s.PROBE_VALUES["model_version"],
+                  project_snapshot_json='{"synthetic":true}')
+    row = managed_row("CommunicationBatchRow", values)
+    p["rows"].append(row)
+    p["probe"] = dict(mode=mode, identity=row["identity"], week_start=values["week_start"],
+                      snapshot_fingerprint=values["snapshot_fingerprint"],
+                      payload_digest=s.digest(values["project_snapshot_json"]), **s.PROBE_VALUES)
     bind_probe(a, p)
     return a, p, e
 
@@ -145,6 +229,149 @@ def bind_probe(a, p):
                              target=copy.deepcopy(a["target"]), run_id=p["run_id"],
                              manifest_digest=a["manifest_digest"], start="2030-01-01T11:59:00Z",
                              end="2030-01-01T12:05:00Z", scenarios=list(p["scenarios"]))
+
+
+def catalogue_id(n):
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def catalogue_task_values(**overrides):
+    return dict(dict(id=catalogue_id(1), project_number="Q869-project", task_code="216",
+        label="Q869-task", status="Actif", active=True, billing_rule=None,
+        allocation_rule=None, completion_percent=None, erp_created_at=None, branch=None,
+        approver_name=None, operational_responsible_contact_id=None, coordinator_contact_id=None,
+        cv_enabled=None, time_entry_enabled=None, expenses_enabled=None, erp_task_id=None,
+        account_group=None, cost_code=None, inventory_id=None, budget_amount_cad=None,
+        budget_actual_cad=None, erp_budget_last_success_at=None, budget_diagnostic=None,
+        workforce_eligible=None, resource_class_code=None, average_hourly_cost_cad=None,
+        budget_hours=None, workforce_diagnostics=None, preferred_resource_id=None,
+        preferred_resource_version=1, created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def catalogue_type_values(**overrides):
+    return dict(dict(id=catalogue_id(2), code="Q869-type", label="Q869-type",
+        category="EQUIPMENT", occupancy_policy="EXCLUSIVE_DAY",
+        qualification_policy="ANY_ASSIGNED_WORKFORCE", active=True, metadata_json=None,
+        created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def catalogue_asset_values(**overrides):
+    return dict(dict(id=catalogue_id(3), code="Q869-asset", label="Q869-asset",
+        asset_type_id=catalogue_id(2), active=True, metadata_json=None,
+        created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def catalogue_resource_values(**overrides):
+    return dict(dict(id=RESOURCE_ID, external_id=None, name="Q869-resource", email=None,
+        residence_city=None, coordinator_contact_id=None, resource_class=None,
+        competencies=None, note=None, active=False, erp_status=None, erp_active=False,
+        erp_department_description=None, erp_department_code=None, erp_employee_class=None,
+        erp_supervisor_external_id=None, erp_phone=None, erp_branch_code=None,
+        erp_contact_id=None, sort_order=0, created_at=STAMP, updated_at=STAMP), **overrides)
+
+
+def catalogue_plan(rows, scenario="C05"):
+    a = approval()
+    configure_grant(a, scenario)
+    p = plan(a)
+    p["scenarios"] = [scenario]
+    p["rows"].extend(rows)
+    a["fixture_limits"]["T0"] = {row["identity"]["model"]: 20 for row in p["rows"]}
+    return a, p
+
+
+def catalogue_replace(p, row, replacement):
+    q = copy.deepcopy(p)
+    idx = next(i for i, item in enumerate(q["rows"]) if item["identity"] == row["identity"])
+    q["rows"][idx] = copy.deepcopy(replacement)
+    return q
+
+
+
+def impact_class(code, active=True):
+    return managed_row("ResourceClassConfig", dict(code=code, label=code, active=active,
+        average_hourly_cost_cad=None, version=1, created_at=STAMP, updated_at=STAMP))
+
+
+def impact_resource(n, cls=None):
+    return managed_row("Resource", catalogue_resource_values(id=catalogue_id(n),
+        resource_class=None if cls is None else cls["values"]["code"]),
+        [] if cls is None else [ref("resource_class", cls, "code", "LOGICAL")])
+
+
+def impact_rule(n, resource=None, **changes):
+    values = dict(id=catalogue_id(n), legacy_id=None,
+        resource_id=None if resource is None else resource["values"]["id"],
+        availability_type="Jour férié", start_date="2030-01-07", end_date="2030-01-07",
+        weekdays=None, start_time=None, end_time=None, note=None, active=True,
+        created_at=STAMP, updated_at=STAMP)
+    values.update(changes)
+    return managed_row("ResourceAvailabilityRule", values,
+        [] if resource is None else [ref("resource_id", resource)])
+
+
+def impact_membership(rule, cls):
+    return managed_row("AvailabilityRuleResourceClass",
+        dict(availability_rule_id=rule["values"]["id"], resource_class_code=cls["values"]["code"]),
+        [ref("availability_rule_id", rule), ref("resource_class_code", cls, "code")])
+
+
+def impact_state_path(entries, scenario="C08", tier="T0"):
+    """Independent explicit inventory for every rule across the path."""
+    universe = {r["values"]["id"]: r["identity"] for _, rows in entries for r in rows
+                if r["identity"]["model"] == "ResourceAvailabilityRule"}
+    result = []
+    for ordinal, (stage, rows) in enumerate(entries):
+        present = {r["values"]["id"] for r in rows
+                   if r["identity"]["model"] == "ResourceAvailabilityRule"}
+        groups = [dict(rule=universe[rid], associations=[r["identity"] for r in rows
+                    if r["identity"]["model"] == "AvailabilityRuleResourceClass"
+                    and r["values"]["availability_rule_id"] == rid]) for rid in sorted(present)]
+        result.append(dict(identity=dict(scenario=scenario, tier=tier, stage=stage, ordinal=ordinal),
+            rows=copy.deepcopy(rows), rule_presence=[dict(identity=universe[rid], present=rid in present)
+                for rid in sorted(universe)], association_groups=groups, resource_multiplicity=[]))
+    return copy.deepcopy(result)
+
+
+def impact_active_regions(block):
+    return {(r["start_date"], r["end_date"], s.canonical(r["selector"])) for r in block["regions"]}
+
+
+def impact_test_requirements(expected_impact, approval_ref):
+    """Test-only separate expected fixture inventory, never a production oracle."""
+    return dict(contract=s.AVAILABILITY_SCENARIO_REQUIREMENTS_CONTRACT,
+        approval_ref=approval_ref, paths=[dict(scenario="C08", tier="T0",
+            disposition="BLOCKED", reason="INDEPENDENT_COMPILER_REQUIREMENTS_UNAVAILABLE",
+            case_requirements=dict(batch_boundaries=[899, 900, 901, 1802],
+                fixture_shapes=["ACTIVE_GLOBAL_EMPTY_GROUP", "ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS",
+                                "ACTIVE_OUT_OF_WEEK_HOLIDAY"],
+                assertion_requirements=["SQL_ORDERED_GROUPS", "COMPLETE_MEMBERSHIP_COVERAGE"]),
+            required_states=[dict(identity=state["identity"], state_digest=state["state_digest"],
+                managed_images=sorted([dict(identity=row["identity"], row_digest=row["expected_row_digest"])
+                    for row in state["rows"]], key=s.canonical)) for state in expected_impact["states"]],
+            required_transitions=expected_impact["transitions"])])
+
+
+def impact_binding_case(*, global_rule=False):
+    resource = None if global_rule else impact_resource(101)
+    rule = impact_rule(111, resource, active=False,
+                       start_date="2030-02-01", end_date="2030-02-03")
+    active = reimage(rule, dict(rule["values"], active=True))
+    context = [] if resource is None else [resource]
+    a, p = catalogue_plan(context + [active], "C08")
+    parents = [p["rows"][0]] + context
+    states = impact_state_path([
+        ("BASELINE", parents), ("SETUP", parents + [rule]),
+        ("SETUP", parents + [active]), ("CLEANUP", parents + [rule]),
+        ("CLEANUP", parents),
+    ])
+    p["availability_impact"] = s.derive_availability_impact(p["week_start"], states)
+    a["availability_impact"] = copy.deepcopy(p["availability_impact"])
+    p["scenario_requirements"] = copy.deepcopy(impact_test_requirements(p["availability_impact"], a["approval_ref"]))
+    a["scenario_requirements"] = copy.deepcopy(p["scenario_requirements"])
+    a["scope"]["expectations"][0].update(status="BLOCKED", expected_digest=None)
+    a["manifest_digest"] = s.digest(p)
+    return a, p
 
 
 class QualificationSafetyTests(unittest.TestCase):
@@ -262,6 +489,11 @@ class QualificationSafetyTests(unittest.TestCase):
         self.assertEqual(s.validate_plan(self.a, self.p), {self.key})
         p = copy.deepcopy(self.p)
         p["rows"][0]["expected_row_digest"] = "d"*64
+        # Contradictory row images fail even in an unbound rehearsal.
+        for bound in (True, False):
+            with self.assertRaisesRegex(s.SafetyError, "ROW_DIGEST_MISMATCH"):
+                s.validate_plan(self.a, p, bound=bound)
+        p["rows"][0] = managed_row("Project", dict(project_values(), name="Q869-changed"))
         with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
             s.validate_plan(self.a, p)
         s.validate_plan(self.a, p, bound=False)
@@ -279,13 +511,13 @@ class QualificationSafetyTests(unittest.TestCase):
 
     def test_12_relationships_and_alternate_keys(self):
         p = copy.deepcopy(self.p)
-        p["rows"][0]["references"] = [dict(column="project_manager_contact_id",
-                                            identity=dict(model="BusinessContact", key=dict(id=ROW_ID)))]
+        p["rows"][0] = managed_row("Project", dict(project_values(), project_manager_contact_id=CONTACT_ID),
+                                  [ref("project_manager_contact_id", managed_row("BusinessContact", contact_values()))])
         with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
             s.validate_plan(self.a, p, bound=False)
         p = copy.deepcopy(self.p)
         p["rows"][0]["alternate_keys"] = []
-        with self.assertRaisesRegex(s.SafetyError, "MISSING_ALTERNATE_KEY"):
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
             s.validate_plan(self.a, p, bound=False)
 
     def test_13_collision_before_setup(self):
@@ -467,12 +699,13 @@ class QualificationSafetyTests(unittest.TestCase):
         a, p, e = populated()
         s.authorize_mutation(a, p, source(a), preflight(a), e, NOW)
         self.assertEqual(s.run_record(a, p)["status"], "NOT RUN")
-        with self.assertRaises(s.SafetyError):
-            s.validate_approval(dict(a, schema_version=1))
-        with self.assertRaises(s.SafetyError):
-            s.validate_plan(a, dict(p, schema_version=1), bound=False)
-        with self.assertRaises(s.SafetyError):
-            s.validate_preflight(a, dict(preflight(a), schema_version=1))
+        for version in (1, 2):
+            with self.assertRaises(s.SafetyError):
+                s.validate_approval(dict(a, schema_version=version))
+            with self.assertRaises(s.SafetyError):
+                s.validate_plan(a, dict(p, schema_version=version), bound=False)
+            with self.assertRaises(s.SafetyError):
+                s.validate_preflight(a, dict(preflight(a), schema_version=version))
 
     def test_r1_02_environment_and_backup_fail_closed(self):
         a, p, e = populated()
@@ -623,8 +856,7 @@ class QualificationSafetyTests(unittest.TestCase):
             with self.assertRaises(s.SafetyError):
                 s.authorize_mutation(b, q, source(b), preflight(b), e, NOW)
         b, q = copy.deepcopy(a), copy.deepcopy(p)
-        second = copy.deepcopy(q["rows"][-1])
-        second["identity"]["key"]["id"] = "33333333-3333-4333-8333-333333333333"
+        second = reimage(q["rows"][-1], dict(q["rows"][-1]["values"], id=CONTACT_ID))
         q["rows"].append(second)
         bind_probe(b, q)
         with self.assertRaises(s.SafetyError):
@@ -720,6 +952,1092 @@ class QualificationSafetyTests(unittest.TestCase):
                     self.assertEqual(cli.main([command]), 3)
                 self.assertEqual(out.getvalue(), "")
                 self.assertEqual(err.getvalue(), "Q869 LIVE_COMMAND_UNAVAILABLE\n")
+
+    def test_r1a_01_managed_row_exact_fields_and_digest(self):
+        row = self.p["rows"][0]
+        self.assertEqual(row["expected_row_digest"], s.digest(dict(schema_version=3, model="Project", values=project_values())))
+        for change in (dict(co_managers_version=True), dict(number="x"*65),
+                       dict(created_at="2030-02-30T00:00:00Z"), dict(id="bad-id"),
+                       dict(name=None), dict(extra="not allowed")):
+            with self.assertRaises(s.SafetyError):
+                s.normalize_managed_values("Project", dict(project_values(), **change))
+        values = project_values()
+        del values["project_manager_contact_id"]
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.normalize_managed_values("Project", values)
+        for value in ("1", "01.00", "1.001", "-0.00", "10000000000.00", 1.0, True):
+            with self.assertRaises(s.SafetyError):
+                s.normalize_field("decimal:12,2", value)
+        self.assertEqual(s.normalize_field("decimal:12,2", "8.00"), "8.00")
+
+    def test_r1a_02_f01_nullable_and_owned_graph_edges(self):
+        project = self.p["rows"][0]
+        competency = managed_row("Competency", competency_values())
+        requirement = managed_row("ResourceRequirement", requirement_values(), [ref("project_id", project)])
+        rows, ordered, _ = s.reconcile_managed_graph([requirement, project])
+        self.assertEqual(len(rows), 2)
+        self.assertLess(ordered.index(s.row_key(project["identity"])), ordered.index(s.row_key(requirement["identity"])))
+        requirement = reimage(requirement, dict(requirement["values"], required_competency_id=COMPETENCY_ID),
+                              [ref("project_id", project), ref("required_competency_id", competency)])
+        rows, ordered, _ = s.reconcile_managed_graph([requirement, project, competency])
+        self.assertLess(ordered.index(s.row_key(competency["identity"])), ordered.index(s.row_key(requirement["identity"])))
+        with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
+            s.reconcile_managed_graph([requirement, project])
+        for refs in ([ref("project_id", project)],
+                     [ref("project_id", project), ref("required_competency_id", competency, "name")],
+                     [ref("project_id", project), ref("required_competency_id", project)]):
+            with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+                s.reconcile_managed_graph([reimage(requirement, references=refs), project, competency])
+        contradictory = reimage(requirement, dict(requirement["values"], required_competency_id=None))
+        with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+            s.reconcile_managed_graph([contradictory, project, competency])
+
+    def test_r1a_03_f02_filtered_app_user_views(self):
+        contact = managed_row("BusinessContact", contact_values())
+        for issuer in (None, "Q869-issuer"):
+            for employee in (None, "Q869-employee"):
+                for contact_id in (None, CONTACT_ID):
+                    values = user_values(issuer=issuer, subject="Q869-subject" if issuer else None,
+                                         employee_external_id=employee, business_contact_id=contact_id)
+                    row = managed_row("AppUser", values, [ref("business_contact_id", contact)] if contact_id else [])
+                    expected = []
+                    if issuer:
+                        expected.append(dict(issuer=issuer, subject="Q869-subject"))
+                    if employee:
+                        expected.append(dict(employee_external_id=employee))
+                    if contact_id:
+                        expected.append(dict(business_contact_id=contact_id))
+                    self.assertEqual({s.canonical(x) for x in row["alternate_keys"]},
+                                     {s.canonical(x) for x in expected})
+                    a, p = copy.deepcopy(self.a), copy.deepcopy(self.p)
+                    a["fixture_limits"]["T0"].update(AppUser=2, BusinessContact=1)
+                    p["rows"].extend([contact, row])
+                    s.validate_plan(a, p, bound=False)
+                    for key in expected:
+                        bad = copy.deepcopy(p)
+                        bad["rows"][-1]["alternate_keys"].remove(key)
+                        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+                            s.validate_plan(a, bad, bound=False)
+        for values in (user_values(issuer="Q869-issuer"), user_values(roles_json='["Admin"]'),
+                       user_values(employee_external_id="real-id"), user_values(email="real@company.example")):
+            with self.assertRaises(s.SafetyError):
+                s.validate_model_profile("AppUser", values, None)
+        with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_RELATION"):
+            s.normalize_managed_values("AppUser", user_values(erp_user_id="Q869-erp"))
+
+    def test_r1a_04_f02_duplicate_and_inactive_keys(self):
+        contact = managed_row("BusinessContact", contact_values())
+        row = managed_row("AppUser", user_values(business_contact_id=CONTACT_ID), [ref("business_contact_id", contact)])
+        second = managed_row("AppUser", user_values(id=RESOURCE_ID, business_contact_id=CONTACT_ID), [ref("business_contact_id", contact)])
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+            s.reconcile_managed_graph([contact, row, second])
+        for fake in (dict(issuer=None, subject=None), dict(employee_external_id="Q869-inactive")):
+            q = copy.deepcopy(row)
+            q["alternate_keys"].append(fake)
+            with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+                s.reconcile_managed_graph([contact, q])
+
+    def test_r1a_05_probe_row_and_payload_binding(self):
+        a, p, _ = probe_case()
+        q = copy.deepcopy(p)
+        q["rows"][-1] = reimage(q["rows"][-1], dict(q["rows"][-1]["values"], project_snapshot_json='{"changed":true}'))
+        with self.assertRaisesRegex(s.SafetyError, "PROBE_ROW_MISMATCH"):
+            s.validate_plan(a, q, bound=False)
+        q["probe"]["payload_digest"] = s.digest(q["rows"][-1]["values"]["project_snapshot_json"])
+        with self.assertRaisesRegex(s.SafetyError, "PROBE_PLAN_BINDING"):
+            s.validate_plan(a, q, bound=False)
+        for change in (dict(kind="project"), dict(status="PREPARED"), dict(drafts_created_count=1),
+                       dict(week_start="2030-01-14"), dict(snapshot_fingerprint="8"*64)):
+            q = copy.deepcopy(p)
+            q["rows"][-1] = reimage(q["rows"][-1], dict(q["rows"][-1]["values"], **change))
+            with self.assertRaises(s.SafetyError):
+                s.validate_plan(a, q, bound=False)
+
+    def test_r1a_06_legacy_and_malformed_journal_entry_points(self):
+        j = s.initial_journal(self.p)
+        for p in (dict(self.p, schema_version=2), dict(self.p, rows=[]),
+                  dict(self.p, rows=[dict(self.p["rows"][0], expected_row_digest="f"*64)])):
+            matching = dict(j, plan_digest=s.digest(p))
+            with self.assertRaises(s.SafetyError):
+                s.initial_journal(p)
+            with self.assertRaises(s.SafetyError):
+                s.validate_journal(p, matching)
+            with self.assertRaises(s.SafetyError):
+                s.transition(p, matching, "SETUP_PENDING", pending=[self.key], observations=self.absent)
+            with self.assertRaises(s.SafetyError):
+                s.reconcile(p, matching, self.absent)
+            with tempfile.TemporaryDirectory() as root, self.assertRaises(s.SafetyError):
+                s.store_journal(Path(root)/"journal.json", p)
+        changed = copy.deepcopy(self.p)
+        changed["rows"][0] = managed_row("Project", dict(project_values(), name="Q869-changed"))
+        with self.assertRaisesRegex(s.SafetyError, "JOURNAL_BINDING"):
+            s.validate_journal(changed, j)
+
+    def test_r1a_07_actual_orm_metadata_inventory(self):
+        from app.infrastructure.sql import Base
+        from sqlalchemy import Boolean, Date, DateTime, Integer, Numeric, String, Text, Time, UniqueConstraint
+
+        def column_spec(col):
+            ty = col.type
+            if isinstance(ty, DateTime):
+                spec = "datetime"
+            elif isinstance(ty, Date):
+                spec = "date"
+            elif isinstance(ty, Time):
+                spec = "time"
+            elif isinstance(ty, Boolean):
+                spec = "bool"
+            elif isinstance(ty, Integer):
+                spec = "int"
+            elif isinstance(ty, Numeric):
+                spec = f"decimal:{ty.precision},{ty.scale}"
+            elif isinstance(ty, Text):
+                spec = "text"
+            elif isinstance(ty, String):
+                spec = f"str:{ty.length}"
+            else:
+                self.fail("Unexpected actual ORM column type")
+            return spec + ("?" if col.nullable else "")
+
+        self.assertEqual(len(s.MODELS), 21)
+        self.assertNotIn("RequestApprovalRevision", s.MODELS)
+        self.assertGreater(len(Base.metadata.tables), 21)
+        for model, (table_name, primary, unique) in s.MODELS.items():
+            with self.subTest(model=model):
+                table = Base.metadata.tables[table_name]
+                self.assertEqual({c.name: column_spec(c) for c in table.columns}, s.ROW_COLUMNS[model])
+                self.assertEqual(tuple(c.name for c in table.primary_key.columns), primary)
+                self.assertEqual({fk.parent.name: fk.target_fullname for fk in table.foreign_keys},
+                                 s.PHYSICAL_FKS.get(model, {}))
+                unique_constraints = {tuple(c.name for c in constraint.columns)
+                                      for constraint in table.constraints if isinstance(constraint, UniqueConstraint)}
+                unique_indexes = {tuple(c.name for c in index.columns) for index in table.indexes if index.unique}
+                self.assertEqual(unique_constraints | unique_indexes, set(unique))
+                predicates = {tuple(c.name for c in index.columns): str(index.dialect_options["mssql"]["where"])
+                              for index in table.indexes if index.unique and
+                              index.dialect_options["mssql"]["where"] is not None}
+                self.assertEqual(predicates, s.FILTERED_UNIQUE.get(model, {}))
+        inbound = {(table.name, fk.parent.name, fk.target_fullname, fk.ondelete)
+                   for table in Base.metadata.tables.values() for fk in table.foreign_keys
+                   if fk.target_fullname.split(".")[0] in {entry[0] for entry in s.MODELS.values()}}
+        self.assertIn(("communication_messages", "batch_id", "communication_batches.id", "CASCADE"), inbound)
+        self.assertIn(("communication_snapshot_lines", "batch_id", "communication_batches.id", "CASCADE"), inbound)
+        self.assertIn(("communication_deliveries", "batch_id", "communication_batches.id", None), inbound)
+        self.assertTrue(any(table == "auth_sessions" and target == "app_users.id" and action == "CASCADE"
+                            for table, _, target, action in inbound))
+        self.assertTrue(any(table == "request_approval_revisions" and target == "workforce_requests.id"
+                            for table, _, target, _ in inbound))
+
+    def test_r1a_08_f03_origin_and_conditional_keys(self):
+        asset_type_id = "88888888-8888-4888-8888-888888888888"
+        request_id = "99999999-9999-4999-8999-999999999999"
+        line_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        shift_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        base = dict(project_id=ROW_ID, origin="PROJECT_DIRECT", shift_id=None,
+                    resource_requirement_id=None, context_resource_id=None,
+                    workforce_request_id=None, source_request_line_id=None,
+                    source_period_id=None, approval_revision_id=None,
+                    approved_entry_key=None, slot_index=0, asset_type_id=asset_type_id,
+                    start_date="2030-01-07", end_date="2030-01-07",
+                    resource_period_mode=None, usage_hours="8.00", status="Planifié")
+        owned = {
+            ("WorkforceRequest", request_id): dict(project_id=ROW_ID),
+            ("RequestLine", line_id): dict(workforce_request_id=request_id, kind="ASSET",
+                                          asset_type_id=asset_type_id, slot_count=1),
+            ("Shift", shift_id): dict(resource_requirement_id=REQUIREMENT_ID),
+            ("ResourceRequirement", REQUIREMENT_ID): dict(project_id=ROW_ID),
+        }
+
+        def lookup(model, identity):
+            return owned[(model, identity)]
+
+        # The actual no-period domain representation; not a captured approval.
+        from app.domain.approval_envelope import EnvelopeEntryIdentity
+        entry = EnvelopeEntryIdentity(line_id).stable_key
+        cases = [
+            (dict(base), []),
+            (dict(base, origin="SHIFT_AD_HOC", shift_id=shift_id), [dict(shift_id=shift_id)]),
+            (dict(base, origin="SEGMENT", resource_requirement_id=REQUIREMENT_ID), []),
+            (dict(base, origin="RESOURCE_PERIOD", project_id=None, context_resource_id=RESOURCE_ID,
+                  resource_period_mode="CONTINUOUS", end_date=None), []),
+            (dict(base, origin="REQUEST", workforce_request_id=request_id, source_request_line_id=line_id,
+                  approved_entry_key=entry), [dict(workforce_request_id=request_id,
+                                                  approved_entry_key=entry, slot_index=0)]),
+        ]
+        for values, expected in cases:
+            with self.subTest(origin=values["origin"]):
+                s.validate_asset_origin(values, lookup)
+                self.assertEqual(s.derived_alternate_keys("AssetRequirement", values), expected)
+        request = cases[-1][0]
+        for change in (dict(slot_index=True), dict(slot_index=-1), dict(slot_index=1),
+                       dict(approved_entry_key="Q869-fabricated"),
+                       dict(approval_revision_id=ROW_ID), dict(project_id=CONTACT_ID),
+                       dict(shift_id=shift_id)):
+            with self.assertRaises(s.SafetyError):
+                s.validate_asset_origin(dict(request, **change), lookup)
+        with self.assertRaises(s.SafetyError):
+            s.validate_asset_origin(dict(cases[3][0], resource_period_mode="BOUNDED"), lookup)
+
+    def test_r1a_09_resource_nonunique_collision_and_owned_multiplicity(self):
+        def resource(id):
+            return managed_row("Resource", dict(id=id, external_id="Q869-employee", name="Q869-resource",
+                email=None, residence_city=None, coordinator_contact_id=None, resource_class=None,
+                competencies=None, note=None, active=True, erp_status=None, erp_active=True,
+                erp_department_description=None, erp_department_code=None, erp_employee_class=None,
+                erp_supervisor_external_id=None, erp_phone=None, erp_branch_code=None, erp_contact_id=None,
+                sort_order=0, created_at=STAMP, updated_at=STAMP))
+        r1, r2 = resource(RESOURCE_ID), resource(USER_ID)
+        self.assertEqual(r1["alternate_keys"], [])
+        self.assertEqual(r1["collision_keys"], [dict(external_id="Q869-employee")])
+        a, p = copy.deepcopy(self.a), copy.deepcopy(self.p)
+        configure_grant(a, "B06")
+        a["fixture_limits"]["T0"]["Resource"] = 2
+        p["scenarios"] = ["B06"]
+        p["rows"].extend([r1, r2])
+        with self.assertRaisesRegex(s.SafetyError, "MULTIPLICITY_VIEW_MISMATCH"):
+            s.validate_plan(a, p, bound=False)
+        p["resource_multiplicity"] = [dict(external_id="Q869-employee",
+            identities=sorted([r1["identity"], r2["identity"]], key=s.row_key))]
+        s.validate_plan(a, p, bound=False)
+        j = s.initial_journal(p)
+        observations = {s.row_key(row["identity"]): dict(exists=False, actual_digest=None,
+                        alternate_collision=False, unexpected_references=False,
+                        independent=True, transaction_confirmed=False) for row in p["rows"]}
+        observations[s.row_key(r1["identity"])]["alternate_collision"] = True
+        with self.assertRaisesRegex(s.SafetyError, "COLLISION_OR_REFERENCE"):
+            s.reconcile(p, j, observations)
+
+    def test_r1a_10_composite_and_logical_parent_views(self):
+        p = managed_row("Project", project_values())
+        c = managed_row("BusinessContact", contact_values())
+        u = managed_row("AppUser", user_values())
+        co = managed_row("ProjectCoManager", dict(project_id=ROW_ID, business_contact_id=CONTACT_ID,
+                         created_at=STAMP, created_by_user_id=USER_ID),
+                         [ref("project_id", p), ref("business_contact_id", c), ref("created_by_user_id", u)])
+        s.reconcile_managed_graph([co, p, c, u])
+        q = copy.deepcopy(co)
+        q["identity"]["key"]["business_contact_id"] = USER_ID
+        with self.assertRaisesRegex(s.SafetyError, "IDENTITY_MISMATCH"):
+            s.reconcile_managed_graph([q, p, c, u])
+        cls = managed_row("ResourceClassConfig", dict(code="Q869-class", label="Q869-class",
+                          average_hourly_cost_cad=None, active=True, version=1,
+                          created_at=STAMP, updated_at=STAMP))
+        comp = managed_row("Competency", competency_values(resource_class_code="Q869-class"),
+                           [ref("resource_class_code", cls, "code")])
+        s.reconcile_managed_graph([comp, cls])
+        comp["references"][0]["kind"] = "LOGICAL"
+        with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+            s.reconcile_managed_graph([comp, cls])
+
+    def test_r1a_11_single_scenario_multiplicity_authority(self):
+        def resource(identity):
+            return managed_row("Resource", dict(id=identity, external_id="Q869-employee",
+                name="Q869-resource", email=None, residence_city=None, coordinator_contact_id=None,
+                resource_class=None, competencies=None, note=None, active=True, erp_status=None,
+                erp_active=True, erp_department_description=None, erp_department_code=None,
+                erp_employee_class=None, erp_supervisor_external_id=None, erp_phone=None,
+                erp_branch_code=None, erp_contact_id=None, sort_order=0, created_at=STAMP,
+                updated_at=STAMP))
+        p = copy.deepcopy(self.p)
+        r1, r2 = resource(RESOURCE_ID), resource(USER_ID)
+        p["rows"].extend([r1, r2])
+        p["resource_multiplicity"] = [dict(external_id="Q869-employee",
+            identities=sorted([r1["identity"], r2["identity"]], key=s.row_key))]
+        for scenario in ("B06", "B11"):
+            p["scenarios"] = [scenario]
+            s.validate_ownership_structure(p)
+            s.initial_journal(p)
+        for scenarios in (["A06"], ["B06", "A06"], ["B11", "B07"], ["B06", "B11"]):
+            p["scenarios"] = scenarios
+            with self.assertRaisesRegex(s.SafetyError, "OWNED_MULTIPLICITY_NOT_AUTHORIZED"):
+                s.validate_ownership_structure(p)
+            with self.assertRaisesRegex(s.SafetyError, "OWNED_MULTIPLICITY_NOT_AUTHORIZED"):
+                s.initial_journal(p)
+
+    def test_r1a_12_employee_roots_and_inexact_keys(self):
+        p = copy.deepcopy(self.p)
+        p["scenarios"] = ["B01"]
+        project = dict(project_values(), project_manager_external_id="Q869-employee")
+        p["rows"] = [managed_row("Project", project)]
+        s.validate_ownership_structure(p)
+        p["scenarios"] = ["B07"]
+        for value in ("q869-employee", "Q869-employ\u00e9", "Q869-employee "):
+            p["rows"] = [managed_row("Project", dict(project, project_manager_external_id=value))]
+            rows, _ = s.validate_ownership_structure(p)
+            self.assertEqual(rows[s.row_key(p["rows"][0]["identity"])][1]["project_manager_external_id"], value)
+        for scenarios in (["A06"], ["B07", "B01"]):
+            p["scenarios"] = scenarios
+            with self.assertRaisesRegex(s.SafetyError, "INVALID_TOKEN"):
+                s.validate_ownership_structure(p)
+        p["scenarios"] = ["B07"]
+        p["rows"] = [managed_row("Project", dict(project, project_manager_external_id="real-employee"))]
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_TOKEN"):
+            s.validate_ownership_structure(p)
+
+    def test_r1a_13_draft_profiles_remain_gated(self):
+        p = copy.deepcopy(self.p)
+        asset_type = managed_row("AssetType", dict(id=RESOURCE_ID, code="Q869-type", label="Q869-type",
+            category="EQUIPMENT", occupancy_policy="EXCLUSIVE_DAY",
+            qualification_policy="ANY_ASSIGNED_WORKFORCE", active=True, metadata_json=None,
+            created_at=STAMP, updated_at=STAMP))
+        p["rows"].append(asset_type)
+        s.validate_ownership_structure(p)
+        self.assertEqual(set(s.MODELS) - s.REVIEWED_PROFILES, {
+            "ResourceAvailabilityRule", "AvailabilityRuleResourceClass", "WorkforceRequest",
+            "RequestLine", "ResourceRequirement", "Shift", "AssetRequirement", "AssetAllocation",
+        })
+        p["rows"][-1] = reimage(asset_type, dict(asset_type["values"], occupancy_policy="UNSUPPORTED"))
+        with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_ASSET_POLICY"):
+            s.validate_ownership_structure(p)
+        holiday = managed_row("ResourceAvailabilityRule", dict(id=RESOURCE_ID, legacy_id=None,
+            resource_id=None, availability_type="Jour f\u00e9ri\u00e9", start_date="2030-01-07",
+            end_date="2030-01-07", weekdays=None, start_time=None, end_time=None, note=None,
+            active=True, created_at=STAMP, updated_at=STAMP))
+        p["rows"][-1] = holiday
+        with self.assertRaisesRegex(s.SafetyError, "R1A_PROFILE_REVIEW_REQUIRED"):
+            s.validate_ownership_structure(p)
+        p["rows"][-1] = reimage(holiday, dict(holiday["values"], end_date="2030-01-14"))
+        with self.assertRaisesRegex(s.SafetyError, "GLOBAL_RULE_SCOPE_REQUIRED"):
+            s.validate_ownership_structure(p)
+
+
+    def test_c1a_task_catalogue_full_plan(self):
+        project = managed_row("Project", project_values())
+        contact = managed_row("BusinessContact", contact_values())
+        resource = managed_row("Resource", catalogue_resource_values())
+        cls = managed_row("ResourceClassConfig", dict(code="Q869-class", label="Q869-class",
+            average_hourly_cost_cad=None, active=True, version=1, created_at=STAMP, updated_at=STAMP))
+        refs = [ref("project_number", project, "number", "LOGICAL"),
+                ref("operational_responsible_contact_id", contact), ref("coordinator_contact_id", contact),
+                ref("preferred_resource_id", resource), ref("resource_class_code", cls, "code", "LOGICAL")]
+        task = managed_row("TaskCatalogEntry", catalogue_task_values(
+            operational_responsible_contact_id=CONTACT_ID, coordinator_contact_id=CONTACT_ID,
+            preferred_resource_id=RESOURCE_ID, resource_class_code="Q869-class",
+            workforce_eligible=True, preferred_resource_version=2), refs)
+        a, p = catalogue_plan([contact, resource, cls, task], "C03")
+        self.assertEqual(len(s.validate_plan(a, p, bound=False)), 5)
+        a["manifest_digest"] = s.digest(p)
+        self.assertEqual(len(s.validate_plan(a, p)), 5)
+        for code, status, active in (("216", "Actif", True), ("T-216", "Open", True),
+                                      ("A.2", "Inactif", False), ("Q869-task", "Inactive", False)):
+            changed = reimage(task, dict(task["values"], task_code=code, status=status, active=active))
+            s.validate_plan(a, catalogue_replace(p, task, changed), bound=False)
+        for field, value, error in (
+            ("status", "UNKNOWN", "UNSUPPORTED_TASK_STATUS"), ("active", False, "TASK_STATUS_MISMATCH"),
+            ("task_code", "bad code", "INVALID_TOKEN"), ("preferred_resource_version", 0, "INVALID_VERSION"),
+            ("erp_task_id", "Q869-erp", "UNSUPPORTED_VALUE"), ("budget_hours", "1.000000000000000000", "UNSUPPORTED_VALUE"),
+            ("approver_name", "Q869-approver", "UNSUPPORTED_VALUE"),
+            ("coordinator_contact_id", catalogue_id(99), "UNOWNED_REFERENCE"),
+            ("project_number", "Q869-other", "UNOWNED_REFERENCE"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, error):
+                changed = reimage(task, dict(task["values"], **{field: value}))
+                s.validate_plan(a, catalogue_replace(p, task, changed), bound=False)
+        for field, replacement, error in (
+            ("task_code", None, "REQUIRED_VALUE"), ("active", 1, "INVALID_BOOLEAN"),
+            ("preferred_resource_version", True, "INVALID_INTEGER"),
+        ):
+            bad = copy.deepcopy(task); bad["values"][field] = replacement
+            with self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+        for extra in (False, True):
+            bad = copy.deepcopy(task)
+            if extra:
+                bad["values"]["unsupported"] = None
+            else:
+                del bad["values"]["erp_task_id"]
+            with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+        for key in ("alternate_keys", "references"):
+            bad = copy.deepcopy(task); bad[key] = []
+            with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH|REFERENCE_VIEW_MISMATCH"):
+                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+        bad = copy.deepcopy(task); bad["references"][0]["target_column"] = "id"
+        with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+            s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+        for field in ("operational_responsible_contact_id", "preferred_resource_id"):
+            bad = copy.deepcopy(task)
+            next(x for x in bad["references"] if x["column"] == field)["kind"] = "LOGICAL"
+            with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+        # Same local code is valid under another owned project, never a global key.
+        other = managed_row("Project", dict(project_values(), id=catalogue_id(4), number="Q869-other"))
+        second = managed_row("TaskCatalogEntry", catalogue_task_values(
+            id=catalogue_id(5), project_number="Q869-other"), [ref("project_number", other, "number", "LOGICAL")])
+        q = copy.deepcopy(p); q["rows"].extend([other, second])
+        s.validate_plan(a, q, bound=False)
+        duplicate = reimage(task, dict(task["values"], id=catalogue_id(6)))
+        q = copy.deepcopy(p); q["rows"].append(duplicate)
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+            s.validate_plan(a, q, bound=False)
+        first = reimage(task, dict(task["values"], task_code="T-216"))
+        second = reimage(first, dict(first["values"], id=catalogue_id(6), task_code="t-216"))
+        q = catalogue_replace(p, task, first); q["rows"].append(second)
+        with self.assertRaisesRegex(s.SafetyError, "CATALOGUE_COLLATION_COLLISION"):
+            s.validate_plan(a, q, bound=False)
+
+    def test_c1a_asset_type_full_plan(self):
+        typ = managed_row("AssetType", catalogue_type_values())
+        a, p = catalogue_plan([typ])
+        for category in ("VEHICLE", "EQUIPMENT", "TOOL", "WORKCENTER"):
+            for active in (True, False):
+                changed = reimage(typ, dict(typ["values"], category=category, active=active, metadata_json="{}"))
+                s.validate_plan(a, catalogue_replace(p, typ, changed), bound=False)
+        a["manifest_digest"] = s.digest(p)
+        s.validate_plan(a, p)
+        for field, value, error in (
+            ("category", "UNKNOWN", "UNSUPPORTED_ASSET_POLICY"),
+            ("occupancy_policy", "HOURLY", "UNSUPPORTED_ASSET_POLICY"),
+            ("qualification_policy", "ANY", "UNSUPPORTED_ASSET_POLICY"),
+            ("metadata_json", '{"external":true}', "UNSUPPORTED_VALUE"),
+            ("code", "real-code", "INVALID_TOKEN"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, catalogue_replace(p, typ, reimage(typ, dict(typ["values"], **{field: value}))), bound=False)
+        for field, value, error in (("active", "true", "INVALID_BOOLEAN"), ("label", None, "REQUIRED_VALUE")):
+            bad = copy.deepcopy(typ); bad["values"][field] = value
+            with self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+        bad = copy.deepcopy(typ); del bad["values"]["metadata_json"]
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+        bad = copy.deepcopy(typ); bad["values"]["external_id"] = None
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+        bad = copy.deepcopy(typ); bad["alternate_keys"] = []
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+            s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+        for code, error in (("Q869-type", "ALTERNATE_COLLISION"), ("q869-TYPE", "CATALOGUE_COLLATION_COLLISION")):
+            q = copy.deepcopy(p); q["rows"].append(managed_row("AssetType",
+                catalogue_type_values(id=catalogue_id(7), code=code)))
+            with self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, q, bound=False)
+
+    def test_c1a_asset_full_plan(self):
+        typ = managed_row("AssetType", catalogue_type_values(active=False))
+        asset = managed_row("Asset", catalogue_asset_values(), [ref("asset_type_id", typ)])
+        a, p = catalogue_plan([asset, typ])
+        for active in (True, False):
+            changed = reimage(asset, dict(asset["values"], active=active, metadata_json="{}"))
+            s.validate_plan(a, catalogue_replace(p, asset, changed), bound=False)
+        a["manifest_digest"] = s.digest(p)
+        s.validate_plan(a, p)
+        for field, value, error in (("asset_type_id", catalogue_id(99), "UNOWNED_REFERENCE"),
+                                      ("metadata_json", '{"operational":true}', "UNSUPPORTED_VALUE"),
+                                      ("code", "real-asset", "INVALID_TOKEN")):
+            with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, catalogue_replace(p, asset, reimage(asset, dict(asset["values"], **{field: value}))), bound=False)
+        for field, value, error in (("asset_type_id", None, "REQUIRED_VALUE"), ("active", 0, "INVALID_BOOLEAN")):
+            bad = copy.deepcopy(asset); bad["values"][field] = value
+            with self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+        bad = copy.deepcopy(asset); del bad["values"]["asset_type_id"]
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+        bad = copy.deepcopy(asset); bad["values"]["operator_resource_id"] = None
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+        for key, error in (("alternate_keys", "ALTERNATE_VIEW_MISMATCH"), ("references", "REFERENCE_VIEW_MISMATCH")):
+            bad = copy.deepcopy(asset); bad[key] = []
+            with self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+        bad = copy.deepcopy(asset); bad["references"][0]["kind"] = "LOGICAL"
+        with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+            s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+        for code, error in (("Q869-asset", "ALTERNATE_COLLISION"), ("q869-ASSET", "CATALOGUE_COLLATION_COLLISION")):
+            q = copy.deepcopy(p); q["rows"].append(reimage(asset, dict(asset["values"], id=catalogue_id(8), code=code)))
+            with self.assertRaisesRegex(s.SafetyError, error):
+                s.validate_plan(a, q, bound=False)
+        q = copy.deepcopy(p); q["rows"].remove(typ)
+        with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
+            s.validate_plan(a, q, bound=False)
+
+    def test_c1a_asset_type_competency_full_plan(self):
+        typ = managed_row("AssetType", catalogue_type_values())
+        comp = managed_row("Competency", competency_values(active=False))
+        comp2 = managed_row("Competency", competency_values(id=catalogue_id(9), name="Q869-comp2"))
+        pair = managed_row("AssetTypeCompetency",
+            dict(asset_type_id=catalogue_id(2), competency_id=COMPETENCY_ID),
+            [ref("asset_type_id", typ), ref("competency_id", comp)])
+        pair2 = managed_row("AssetTypeCompetency",
+            dict(asset_type_id=catalogue_id(2), competency_id=catalogue_id(9)),
+            [ref("asset_type_id", typ), ref("competency_id", comp2)])
+        a, p = catalogue_plan([pair2, comp, typ, pair, comp2])
+        self.assertEqual(len(s.validate_plan(a, p, bound=False)), 6)
+        a["manifest_digest"] = s.digest(p)
+        s.validate_plan(a, p)
+        _, ordered = s.validate_ownership_structure(p)
+        for parent in (typ, comp):
+            self.assertLess(ordered.index(s.row_key(parent["identity"])), ordered.index(s.row_key(pair["identity"])))
+        # Empty association and multiple associations both legitimate.
+        q = copy.deepcopy(p); q["rows"].remove(pair); q["rows"].remove(pair2)
+        s.validate_plan(a, q, bound=False)
+        for field in ("asset_type_id", "competency_id"):
+            bad = copy.deepcopy(pair); bad["identity"]["key"][field] = catalogue_id(98)
+            with self.assertRaisesRegex(s.SafetyError, "IDENTITY_MISMATCH"):
+                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+            bad = copy.deepcopy(pair); bad["values"][field] = None
+            with self.assertRaisesRegex(s.SafetyError, "REQUIRED_VALUE"):
+                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+            bad = copy.deepcopy(pair); del bad["values"][field]
+            with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+            bad = copy.deepcopy(pair); bad["references"] = [x for x in bad["references"] if x["column"] != field]
+            with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+            bad = reimage(pair, dict(pair["values"], **{field: catalogue_id(98)}))
+            with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
+                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+        bad = copy.deepcopy(pair); bad["values"]["active"] = True
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+        bad = copy.deepcopy(pair); bad["references"][1]["identity"] = comp2["identity"]
+        with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
+            s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+        q = copy.deepcopy(p); q["rows"].append(pair)
+        with self.assertRaisesRegex(s.SafetyError, "DUPLICATE_ROW"):
+            s.validate_plan(a, q, bound=False)
+
+    def test_c1a_catalogue_incoming_fk_inventory(self):
+        from app.infrastructure.sql import Base
+        from sqlalchemy import CheckConstraint
+
+        target_tables = {"task_catalog_items", "asset_types", "assets", "asset_type_competencies"}
+        actual = {(table.name, fk.parent.name, fk.target_fullname, fk.ondelete)
+                  for table in Base.metadata.tables.values() for fk in table.foreign_keys
+                  if fk.target_fullname.split(".")[0] in target_tables}
+        self.assertEqual(actual, s.CATALOGUE_INCOMING_FKS)
+        checks = {str(check.sqltext) for check in Base.metadata.tables["task_catalog_items"].constraints
+                  if isinstance(check, CheckConstraint)}
+        self.assertIn("preferred_resource_version >= 1", checks)
+
+
+    def test_c1b1_individual_class_and_global_regions(self):
+        a, b = impact_class("Q869-a"), impact_class("Q869-b", active=False)
+        r1, r2 = impact_resource(101, a), impact_resource(102)
+        parents = [a, b, r1, r2]
+        inside = impact_rule(111, r1)
+        outside = impact_rule(112, r2, start_date="2030-02-01", end_date="2030-02-03")
+        inactive = impact_rule(113, active=False, start_date="2030-03-01", end_date="2030-03-04",
+                               weekdays="Lun")
+        global_rule = impact_rule(114, start_date="2030-04-01", end_date="2030-04-02")
+        memberships = [impact_membership(inactive, a), impact_membership(inactive, b)]
+        active = reimage(inactive, dict(inactive["values"], active=True))
+        active_rows = [inside, outside, active, global_rule]
+        initial = [inside, outside, inactive, global_rule]
+        off = [reimage(rule, dict(rule["values"], active=False)) for rule in active_rows]
+        states = impact_state_path([
+            ("BASELINE", parents), ("SETUP", parents + initial),
+            ("SETUP", parents + initial + memberships), ("SETUP", parents + active_rows + memberships),
+            ("CLEANUP", parents + off + memberships), ("CLEANUP", parents + off), ("CLEANUP", parents),
+        ])
+        block = s.derive_availability_impact("2030-01-07", states)
+        self.assertEqual(block["contract"], "Q869_AVAILABILITY_IMPACT_1")
+        self.assertEqual(block["week_end"], "2030-01-13")
+        self.assertEqual(block["catalogue"], dict(mode="ALL_ACTIVE_RULES", associations="COMPLETE",
+            date_filter=None, resource_filter=None, class_filter=None))
+        self.assertEqual(block["operational_authority"], "DEFERRED_TO_C1B_2")
+        self.assertEqual(s.validate_availability_impact(block), block)
+        expected = {
+            ("2030-01-07", "2030-01-07", s.canonical(dict(kind="RESOURCE", resource_id=r1["values"]["id"]))),
+            ("2030-02-01", "2030-02-03", s.canonical(dict(kind="RESOURCE", resource_id=r2["values"]["id"]))),
+            ("2030-03-01", "2030-03-04", s.canonical(dict(kind="RESOURCE_CLASSES", class_codes=["Q869-a", "Q869-b"]))),
+            ("2030-04-01", "2030-04-02", s.canonical(dict(kind="ALL_RESOURCES"))),
+        }
+        self.assertEqual(impact_active_regions(block), expected)
+        inactive_views = [v for v in block["rule_applicability"]
+                          if v["identity"] == inactive["identity"] and not v["active"]]
+        self.assertTrue(any(v["selector"] == dict(kind="ALL_RESOURCES") for v in inactive_views))
+        self.assertFalse(any(r["selector"]["kind"] == "ALL_RESOURCES" and
+                             r["start_date"] == "2030-03-01" for r in block["regions"]))
+        class_view = next(v for v in block["rule_applicability"]
+                          if v["identity"] == active["identity"] and v["active"])
+        self.assertEqual(len(class_view["associations"]), 2)
+        self.assertEqual(class_view["weekdays"], "Lun")
+        self.assertEqual(class_view["row_digest"], active["expected_row_digest"])
+        self.assertEqual([t["operation"] for t in block["transitions"]],
+                         ["ADD_RULE", "ADD_MEMBERSHIP", "ACTIVATE_RULE", "DEACTIVATE_RULE",
+                          "REMOVE_MEMBERSHIP", "REMOVE_RULE"])
+
+    def test_c1b1_unbounded_individual_schedule_and_rejections(self):
+        resource = impact_resource(101)
+        cls = impact_class("Q869-class")
+        parents = [resource, cls]
+        standard = impact_rule(111, resource, availability_type="Horaire standard",
+            start_date=None, end_date=None, weekdays="Lun,Mar", start_time="22:00:00", end_time="06:00:00")
+        bounded = reimage(standard, dict(standard["values"], start_date="2030-02-01", end_date=None))
+        off = reimage(bounded, dict(bounded["values"], active=False))
+        states = impact_state_path([("BASELINE", parents), ("SETUP", parents + [standard]),
+            ("WRITER", parents + [bounded]), ("CLEANUP", parents + [off]), ("CLEANUP", parents)], "G10")
+        block = s.derive_availability_impact("2030-01-07", states)
+        self.assertEqual(impact_active_regions(block), {
+            (None, None, s.canonical(dict(kind="RESOURCE", resource_id=resource["values"]["id"]))),
+            ("2030-02-01", None, s.canonical(dict(kind="RESOURCE", resource_id=resource["values"]["id"])))})
+        for changes, target, error in (
+            (dict(start_date=None), None, "INVALID_HOLIDAY_WINDOW"),
+            (dict(end_date=None), resource, "INVALID_HOLIDAY_WINDOW"),
+            (dict(start_date="2030-03-01", end_date="2030-02-01"), None, "INVALID_DATE_WINDOW"),
+            (dict(availability_type="Horaire standard", start_date=None, end_date=None,
+                  start_time="08:00:00", end_time="16:00:00"), None, "INVALID_STANDARD_SCHEDULE"),
+            (dict(availability_type="Vacances"), resource, "UNSUPPORTED_AVAILABILITY_TYPE"),
+        ):
+            rule = impact_rule(112, target, **changes)
+            bad = impact_state_path([("BASELINE", parents), ("SETUP", parents+[rule]), ("CLEANUP", parents)])
+            with self.subTest(changes=changes), self.assertRaisesRegex(s.SafetyError, error):
+                s.derive_availability_impact("2030-01-07", bad)
+        unbounded = impact_rule(113, start_date=None, active=False)
+        membership = impact_membership(unbounded, cls)
+        bad = impact_state_path([("BASELINE", parents), ("SETUP", parents+[unbounded]),
+            ("SETUP", parents+[unbounded, membership]), ("CLEANUP", parents+[unbounded]),
+            ("CLEANUP", parents)])
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_HOLIDAY_WINDOW"):
+            s.derive_availability_impact("2030-01-07", bad)
+        individual = impact_rule(114, resource)
+        for rule in (individual, standard):
+            membership = impact_membership(rule, cls)
+            bad = impact_state_path([("BASELINE", parents), ("SETUP", parents+[rule]),
+                ("SETUP", parents+[rule, membership]), ("CLEANUP", parents+[rule]), ("CLEANUP", parents)])
+            with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_AVAILABILITY_CLASS_SCOPE|INVALID_STANDARD_SCHEDULE"):
+                s.derive_availability_impact("2030-01-07", bad)
+
+    def test_c1b1_writer_exact_pairing_overlap_and_class_changes(self):
+        a, b = impact_class("Q869-a"), impact_class("Q869-b")
+        r1, r2 = impact_resource(101, a), impact_resource(102, b)
+        parents = [a, b, r1, r2]
+        original = impact_rule(111, r1, start_date="2030-01-07", end_date="2030-01-10")
+        overlap = impact_rule(112, r1, start_date="2030-01-09", end_date="2030-01-12")
+        dated = reimage(original, dict(original["values"], start_date="2030-02-01", end_date="2030-02-02"))
+        moved = reimage(dated, dict(dated["values"], resource_id=r2["values"]["id"]), [ref("resource_id", r2)])
+        changed = reimage(r1, dict(r1["values"], resource_class="Q869-b"),
+                          [ref("resource_class", b, "code", "LOGICAL")])
+        changed_parents = [a, b, changed, r2]
+        states = impact_state_path([("BASELINE", parents), ("SETUP", parents+[original, overlap]),
+            ("WRITER", parents+[dated, overlap]), ("WRITER", parents+[moved, overlap]),
+            ("WRITER", changed_parents+[moved, overlap]), ("WRITER", parents+[moved, overlap]),
+            ("CLEANUP", parents)], "G10")
+        block = s.derive_availability_impact("2030-01-07", states)
+        one = s.canonical(dict(kind="RESOURCE", resource_id=r1["values"]["id"]))
+        two = s.canonical(dict(kind="RESOURCE", resource_id=r2["values"]["id"]))
+        self.assertEqual(impact_active_regions(block), {
+            ("2030-01-07", "2030-01-10", one), ("2030-01-09", "2030-01-12", one),
+            ("2030-02-01", "2030-02-02", one), ("2030-02-01", "2030-02-02", two),
+            (None, None, one)})
+        self.assertNotIn(("2030-01-07", "2030-01-10", two), impact_active_regions(block))
+        first = next(r for r in block["regions"] if r["start_date"] == "2030-01-09")
+        self.assertEqual(len(first["provenance"]), 5)
+        self.assertTrue(all(p["rule"] == overlap["identity"] for p in first["provenance"]))
+        self.assertEqual([t["operation"] for t in block["transitions"]][1:5],
+                         ["CHANGE_RULE_DATES", "CHANGE_RULE_RESOURCE",
+                          "CHANGE_RESOURCE_CLASS", "CHANGE_RESOURCE_CLASS"])
+        full_range = next(r for r in block["regions"] if r["start_date"] is None)
+        self.assertEqual({p["kind"] for p in full_range["provenance"]}, {"RESOURCE_CLASS_CHANGE"})
+        self.assertEqual(len(full_range["provenance"]), 2)
+        self.assertEqual(block["transitions"][3]["resource_class_changes"],
+                         [dict(resource_id=r1["values"]["id"], before_class="Q869-a", after_class="Q869-b")])
+
+    def test_c1b1_transient_global_and_safe_membership_sequences(self):
+        a, b = impact_class("Q869-a"), impact_class("Q869-b")
+        parents = [a, b]
+        off = impact_rule(111, active=False)
+        on = reimage(off, dict(off["values"], active=True))
+        ma, mb = impact_membership(off, a), impact_membership(off, b)
+        safe = [("BASELINE", parents), ("SETUP", parents+[off]), ("SETUP", parents+[off, ma]),
+                ("SETUP", parents+[on, ma]), ("CLEANUP", parents+[off, ma]),
+                ("CLEANUP", parents+[off]), ("CLEANUP", parents)]
+        block = s.derive_availability_impact("2030-01-07", impact_state_path(safe))
+        self.assertEqual({r["selector"]["kind"] for r in block["regions"]}, {"RESOURCE_CLASSES"})
+        unsafe = safe[:4]+[("WRITER", parents+[on]), ("WRITER", parents+[on, mb]),
+                            ("CLEANUP", parents+[off, mb]), ("CLEANUP", parents+[off]), ("CLEANUP", parents)]
+        block = s.derive_availability_impact("2030-01-07", impact_state_path(unsafe, "G10"))
+        global_region = next(r for r in block["regions"] if r["selector"] == dict(kind="ALL_RESOURCES"))
+        self.assertEqual(len(global_region["provenance"]), 1)
+        self.assertEqual(global_region["provenance"][0]["state"]["identity"]["ordinal"], 4)
+        self.assertEqual({tuple(r["selector"].get("class_codes", [])) for r in block["regions"]},
+                         {(), ("Q869-a",), ("Q869-b",)})
+        # Omitting the intermediate empty group produces an unsupported mixed
+        # remove/add edge, not a magic atomic replacement.
+        with self.assertRaisesRegex(s.SafetyError, "MIXED_OR_EMPTY_IMPACT_TRANSITION"):
+            s.derive_availability_impact("2030-01-07", impact_state_path(unsafe[:4]+unsafe[5:], "G10"))
+        # A global rule created active then scoped contributes global impact.
+        early = [("BASELINE", parents), ("SETUP", parents+[on]), ("SETUP", parents+[on, ma]),
+                 ("CLEANUP", parents+[off, ma]), ("CLEANUP", parents+[off]), ("CLEANUP", parents)]
+        block = s.derive_availability_impact("2030-01-07", impact_state_path(early))
+        self.assertIn("ALL_RESOURCES", {r["selector"]["kind"] for r in block["regions"]})
+
+    def test_c1b1_state_graph_completeness_and_exact_views(self):
+        cls = impact_class("Q869-class")
+        rule = impact_rule(111, active=False)
+        membership = impact_membership(rule, cls)
+        on = reimage(rule, dict(rule["values"], active=True))
+        parents = [cls]
+        states = impact_state_path([("BASELINE", parents), ("SETUP", parents+[rule]),
+            ("SETUP", parents+[rule, membership]), ("SETUP", parents+[on, membership]),
+            ("CLEANUP", parents+[rule, membership]), ("CLEANUP", parents+[rule]), ("CLEANUP", parents)])
+        block = s.derive_availability_impact("2030-01-07", states)
+        for change in ("missing_group", "false_empty", "duplicate_group", "missing_presence",
+                       "false_presence", "duplicate_presence", "bad_digest", "unowned_class", "missing_row"):
+            bad = copy.deepcopy(states)
+            state = bad[2]
+            if change == "missing_group":
+                del state["association_groups"]
+            elif change == "false_empty":
+                state["association_groups"][0]["associations"] = []
+            elif change == "duplicate_group":
+                state["association_groups"].append(state["association_groups"][0])
+            elif change == "missing_presence":
+                state["rule_presence"] = []
+            elif change == "false_presence":
+                state["rule_presence"][0]["present"] = False
+            elif change == "duplicate_presence":
+                state["rule_presence"].append(state["rule_presence"][0])
+            elif change == "bad_digest":
+                state["rows"][-1]["expected_row_digest"] = "f"*64
+            elif change == "unowned_class":
+                state["rows"].remove(cls)
+            else:
+                state["rows"].remove(membership)
+            with self.subTest(change=change), self.assertRaises(s.SafetyError):
+                s.derive_availability_impact("2030-01-07", bad)
+        for key in ("rule_applicability", "regions", "transitions"):
+            for mode in ("missing", "duplicate", "extra", "contradictory"):
+                bad = copy.deepcopy(block)
+                if mode == "missing":
+                    bad[key].pop()
+                elif mode == "duplicate":
+                    bad[key].append(copy.deepcopy(bad[key][0]))
+                elif mode == "extra":
+                    bad[key].append(dict(undeclared=True))
+                else:
+                    bad[key][0]["extra"] = True
+                with self.subTest(key=key, mode=mode), self.assertRaisesRegex(s.SafetyError, "IMPACT_VIEW_MISMATCH"):
+                    s.validate_availability_impact(bad)
+        bad = copy.deepcopy(block); bad["states"][2]["state_digest"] = "f"*64
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_VIEW_MISMATCH"):
+            s.validate_availability_impact(bad)
+        bad = copy.deepcopy(block); bad["transitions"][0]["atomic"] = True
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_VIEW_MISMATCH"):
+            s.validate_availability_impact(bad)
+        for transition in block["transitions"]:
+            self.assertEqual(transition["visibility_requirement"], "EXACT_ROW_IMAGES_REQUIRED")
+            self.assertEqual(transition["physical_visibility"], "UNVERIFIED")
+        bad = copy.deepcopy(block); bad["transitions"][0]["physical_visibility"] = "VERIFIED"
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_VIEW_MISMATCH"):
+            s.validate_availability_impact(bad)
+        for key, value in (("contract", "other"), ("operational_authority", "APPROVED"),
+                           ("week_end", "2030-01-14")):
+            with self.assertRaises(s.SafetyError):
+                s.validate_availability_impact(dict(block, **{key: value}))
+
+    def test_c1b1_transition_paths_and_canonical_digest(self):
+        cls = impact_class("Q869-class")
+        resource = impact_resource(101, cls)
+        rule = impact_rule(111, resource)
+        entries = [("BASELINE", []), ("SETUP", [cls, resource]), ("SETUP", [cls, resource, rule]),
+                   ("CLEANUP", [cls, resource]), ("CLEANUP", [])]
+        states = impact_state_path(entries)
+        block = s.derive_availability_impact("2030-01-07", states)
+        self.assertEqual([t["operation"] for t in block["transitions"]],
+                         ["ADD_CONTEXT", "ADD_RULE", "REMOVE_RULE", "REMOVE_CONTEXT"])
+        reversed_states = copy.deepcopy(list(reversed(states)))
+        for state in reversed_states:
+            state["rows"].reverse()
+            for row in state["rows"]:
+                row["references"].reverse()
+            state["rule_presence"].reverse()
+            state["association_groups"].reverse()
+        self.assertEqual(s.derive_availability_impact("2030-01-07", reversed_states), block)
+        self.assertEqual(s.digest(s.derive_availability_impact("2030-01-07", reversed_states)), s.digest(block))
+        detached = copy.deepcopy(block)
+        states[1]["rows"][0]["values"]["label"] = "Q869-mutated"
+        self.assertEqual(block, detached)
+        states = impact_state_path(entries)
+        for state in block["states"]:
+            self.assertEqual(state["state_digest"], s.digest({k:v for k,v in state.items() if k!="state_digest"}))
+        for bad in (states + [states[1]], states[:2] + states[3:], states[:-1]):
+            with self.assertRaises(s.SafetyError):
+                s.derive_availability_impact("2030-01-07", bad)
+        bad = copy.deepcopy(states); bad[2]["identity"]["stage"] = "WRITER"
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_WRITER_SCENARIO_REQUIRED"):
+            s.derive_availability_impact("2030-01-07", bad)
+        bad = copy.deepcopy(states); bad[2]["identity"]["stage"] = "CLEANUP"
+        with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_IMPACT_TRANSITION"):
+            s.derive_availability_impact("2030-01-07", bad)
+        bad = copy.deepcopy(states); bad[2]["identity"]["ordinal"] = True
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_IMPACT_STATE"):
+            s.derive_availability_impact("2030-01-07", bad)
+        # Exact scenario/tier paths, not a cross-grant authorization shortcut.
+        other = impact_state_path(entries, "G10", "T1")
+        combined = s.derive_availability_impact("2030-01-07", states+other)
+        bad = copy.deepcopy(combined)
+        bad["transitions"][0]["after"] = bad["transitions"][-1]["after"]
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_VIEW_MISMATCH"):
+            s.validate_availability_impact(bad)
+        changed = reimage(rule, dict(rule["values"], note="Q869-different"))
+        unsupported = impact_state_path(entries[:3]+[("WRITER", [cls, resource, changed])]+entries[3:], "G10")
+        with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_IMPACT_TRANSITION"):
+            s.derive_availability_impact("2030-01-07", unsupported)
+        # Same endpoints but changed row and new association/rule in one edge.
+        with self.assertRaisesRegex(s.SafetyError, "MIXED_OR_EMPTY_IMPACT_TRANSITION"):
+            s.derive_availability_impact("2030-01-07", impact_state_path([entries[0], entries[2], entries[4]]))
+        no_impact = s.derive_availability_impact("2030-01-07", impact_state_path([("BASELINE", [])], "A06"))
+        self.assertEqual(no_impact["regions"], [])
+        self.assertEqual(no_impact["transitions"], [])
+
+    def test_c1b1_existing_availability_admission_gate_unchanged(self):
+        cls = impact_class("Q869-class")
+        rule = impact_rule(111)
+        membership = impact_membership(rule, cls)
+        self.assertEqual(len(s.REVIEWED_PROFILES), 13)
+        self.assertEqual(set(s.MODELS)-s.REVIEWED_PROFILES, {
+            "ResourceAvailabilityRule", "AvailabilityRuleResourceClass", "WorkforceRequest",
+            "RequestLine", "ResourceRequirement", "Shift", "AssetRequirement", "AssetAllocation"})
+        for rows in ([rule], [cls, rule, membership]):
+            a, p = catalogue_plan(rows, "C08")
+            with self.assertRaisesRegex(s.SafetyError, "R1A_PROFILE_REVIEW_REQUIRED"):
+                s.validate_plan(a, p, bound=False)
+        outside = impact_rule(112, start_date="2030-02-01", end_date="2030-02-03")
+        a, p = catalogue_plan([outside], "C08")
+        with self.assertRaisesRegex(s.SafetyError, "GLOBAL_RULE_SCOPE_REQUIRED"):
+            s.validate_plan(a, p, bound=False)
+
+
+    def test_c1b2a_partial_explicit_manifest_binding(self):
+        a, p = impact_binding_case()
+        self.assertIsNone(s.validate_availability_manifest_binding(a, p))
+        impact = p["availability_impact"]
+        self.assertEqual(impact["catalogue"]["mode"], "ALL_ACTIVE_RULES")
+        self.assertEqual(impact["regions"][0]["start_date"], "2030-02-01")
+        self.assertEqual(impact["regions"][0]["end_date"], "2030-02-03")
+        self.assertEqual(impact["operational_authority"], "DEFERRED_TO_C1B_2")
+        self.assertEqual([t["operation"] for t in impact["transitions"]],
+                         ["ADD_RULE", "ACTIVATE_RULE", "DEACTIVATE_RULE", "REMOVE_RULE"])
+        self.assertEqual(a["manifest_digest"], s.digest(p))
+        self.assertEqual(a["availability_impact"], impact)
+        self.assertIsNot(a["availability_impact"], impact)
+
+    def test_c1b2a_partial_legacy_and_incomplete_rejected(self):
+        a, p = impact_binding_case()
+        for document, key in ((a, "availability_impact"), (p, "availability_impact")):
+            bad = copy.deepcopy(document); del bad[key]
+            with self.subTest(document="approval" if document is a else "plan"):
+                with self.assertRaises(s.SafetyError):
+                    s.validate_availability_manifest_binding(bad if document is a else a,
+                                                             bad if document is p else p)
+        for version in (1, 2, True):
+            for which in ("approval", "plan"):
+                aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+                (aa if which == "approval" else pp)["schema_version"] = version
+                with self.subTest(version=version, which=which), self.assertRaisesRegex(s.SafetyError, "VERSION"):
+                    s.validate_availability_manifest_binding(aa, pp)
+        bad = copy.deepcopy(a); bad["manifest_digest"] = None
+        with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
+            s.validate_availability_manifest_binding(bad, p)
+
+    def test_c1b2a_partial_approval_and_manifest_tamper(self):
+        a, p = impact_binding_case()
+        bad = copy.deepcopy(p)
+        bad["availability_impact"]["regions"][0]["end_date"] = "2030-02-04"
+        with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
+            s.validate_availability_manifest_binding(a, bad)
+        bad = copy.deepcopy(p)
+        bad["rows"][0] = reimage(bad["rows"][0], dict(bad["rows"][0]["values"], name="Q869-other"))
+        with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
+            s.validate_availability_manifest_binding(a, bad)
+        bad = copy.deepcopy(a); bad["availability_impact"]["regions"] = []
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_APPROVAL_MISMATCH"):
+            s.validate_availability_manifest_binding(bad, p)
+        for field, mode in (("states", "duplicate"), ("regions", "missing"),
+                            ("transitions", "extra"), ("catalogue", "contradictory")):
+            aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+            block = pp["availability_impact"]
+            if mode == "duplicate":
+                block[field].append(copy.deepcopy(block[field][0]))
+            elif mode == "missing":
+                block[field].pop()
+            elif mode == "extra":
+                block[field].append(dict(unapproved=True))
+            else:
+                block[field]["date_filter"] = pp["week_start"]
+            aa["availability_impact"] = copy.deepcopy(block)
+            aa["manifest_digest"] = s.digest(pp)
+            with self.subTest(field=field), self.assertRaises(s.SafetyError):
+                s.validate_availability_manifest_binding(aa, pp)
+
+    def test_c1b2a_partial_stage_manifest_identity_and_images(self):
+        a, p = impact_binding_case()
+        for mode in ("missing", "extra", "wrong_image"):
+            aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+            rule = next(row for row in pp["rows"] if row["identity"]["model"] == "ResourceAvailabilityRule")
+            if mode == "missing":
+                pp["rows"].remove(rule)
+            elif mode == "extra":
+                pp["rows"].append(impact_rule(112))
+                aa["fixture_limits"]["T0"]["ResourceAvailabilityRule"] += 1
+            else:
+                pp["rows"][pp["rows"].index(rule)] = reimage(rule, dict(rule["values"], end_date="2030-02-04"))
+            aa["manifest_digest"] = s.digest(pp)
+            code = "IMPACT_MANIFEST_IMAGE_MISMATCH" if mode == "wrong_image" else "IMPACT_MANIFEST_IDENTITY_MISMATCH"
+            with self.subTest(mode=mode), self.assertRaisesRegex(s.SafetyError, code):
+                s.validate_availability_manifest_binding(aa, pp)
+
+    def test_c1b2a_partial_exact_grants_and_paths(self):
+        a, p = impact_binding_case()
+        aa = copy.deepcopy(a)
+        aa["grants"].append(dict(scenario="C07", tier="T0"))
+        aa["scope"]["expectations"].append(dict(aa["scope"]["expectations"][0], scenario="C07"))
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_GRANT_MISMATCH"):
+            s.validate_availability_manifest_binding(aa, p)
+        aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+        states = [{k: v for k, v in state.items() if k != "state_digest"}
+                  for state in pp["availability_impact"]["states"]]
+        for state in states:
+            state["identity"]["scenario"] = "C07"
+        pp["availability_impact"] = s.derive_availability_impact(pp["week_start"], states)
+        aa["availability_impact"] = copy.deepcopy(pp["availability_impact"])
+        aa["manifest_digest"] = s.digest(pp)
+        with self.assertRaisesRegex(s.SafetyError, "IMPACT_SCENARIO_PATH_MISMATCH"):
+            s.validate_availability_manifest_binding(aa, pp)
+
+    def test_c1b2a_partial_global_and_self_authorizing_expectation_blocked(self):
+        for global_rule in (False, True):
+            a, p = impact_binding_case(global_rule=global_rule)
+            self.assertIsNone(s.validate_availability_manifest_binding(a, p))
+            if global_rule:
+                self.assertEqual(p["availability_impact"]["regions"][0]["selector"], dict(kind="ALL_RESOURCES"))
+            a["scope"]["expectations"][0].update(status="READY",
+                expected_digest=s.digest(p["availability_impact"]))
+            code = "GLOBAL_OPERATIONAL_AUTHORITY_REQUIRED" if global_rule else "C1B2A_INDEPENDENT_EXPECTATIONS_DEFERRED"
+            with self.subTest(global_rule=global_rule), self.assertRaisesRegex(s.SafetyError, code):
+                s.validate_availability_manifest_binding(a, p)
+
+    def test_c1b2a_partial_unamended_boundaries_fail_closed(self):
+        a, p = impact_binding_case()
+        self.assertIsNone(s.validate_availability_manifest_binding(a, p))
+        calls = [
+            lambda: s.validate_approval(a), lambda: s.validate_plan(a, p),
+            lambda: s.validate_ownership_structure(p),
+            lambda: s.validate_preflight(a, preflight(a)),
+            lambda: s.authorize_window(a, NOW), lambda: s.authorize_probe_window(a, NOW),
+            lambda: s.scope_expectation(a, "C08", "T0"),
+            lambda: s.validate_probe_permit(a, {("C08", "T0")}),
+            lambda: s.authorize_mutation(a, p, source(a), preflight(a), env(), NOW),
+            lambda: s.initial_journal(p), lambda: s.validate_journal(p, {}),
+            lambda: s.validate_restart(a, p, {}, {}, NOW),
+            lambda: s.SafetyController(a), lambda: s.run_record(a, p),
+        ]
+        for index, call in enumerate(calls):
+            with self.subTest(index=index), self.assertRaisesRegex(s.SafetyError, "C1B2_AUTHORITY_DEFERRED"):
+                call()
+        self.assertEqual(len(s.REVIEWED_PROFILES), 13)
+        self.assertNotIn("ResourceAvailabilityRule", s.REVIEWED_PROFILES)
+        self.assertNotIn("AvailabilityRuleResourceClass", s.REVIEWED_PROFILES)
+        self.assertNotIn("RequestApprovalRevision", s.REVIEWED_PROFILES)
+
+    def test_c1b2a_independent_case_requirements_and_blocked_coverage(self):
+        a, p = impact_binding_case()
+        expected = p["scenario_requirements"]["paths"][0]["case_requirements"]
+        self.assertEqual(s.availability_scenario_case_requirements("C08"), expected)
+        self.assertIsNone(s.availability_scenario_case_requirements("G10"))
+        expected["batch_boundaries"].pop()
+        self.assertEqual(s.availability_scenario_case_requirements("C08")["batch_boundaries"],
+                         [899, 900, 901, 1802])
+        a, p = impact_binding_case()
+        report = s.validate_availability_scenario_requirements(
+            p["availability_impact"], p["scenario_requirements"], a["approval_ref"])
+        self.assertEqual(report, [dict(scenario="C08", tier="T0", disposition="BLOCKED",
+            reason="INDEPENDENT_COMPILER_REQUIREMENTS_UNAVAILABLE",
+            missing_known_shapes=["ACTIVE_GLOBAL_EMPTY_GROUP", "ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS"])])
+        a, p = impact_binding_case(global_rule=True)
+        report = s.validate_availability_scenario_requirements(
+            p["availability_impact"], p["scenario_requirements"], a["approval_ref"])
+        self.assertEqual(report[0]["missing_known_shapes"], ["ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS"])
+        self.assertEqual(report[0]["disposition"], "BLOCKED")
+
+    def test_c1b2a_independent_required_states_transitions_and_images(self):
+        a, p = impact_binding_case()
+        for mode, code in (
+            ("missing_state", "REQUIRED_STATE_OR_IMAGE_MISMATCH"),
+            ("extra_state", "REQUIRED_STATE_OR_IMAGE_MISMATCH"),
+            ("image", "REQUIRED_STATE_OR_IMAGE_MISMATCH"),
+            ("unrelated_identity", "REQUIRED_STATE_OR_IMAGE_MISMATCH"),
+            ("missing_transition", "REQUIRED_TRANSITION_MISMATCH"),
+            ("extra_transition", "REQUIRED_TRANSITION_MISMATCH"),
+            ("operation", "REQUIRED_TRANSITION_MISMATCH"),
+            ("missing_path", "SCENARIO_REQUIREMENTS_PATHS"),
+            ("unrelated_path", "SCENARIO_REQUIREMENTS_PATHS"),
+            ("batch_scope", "SCENARIO_CASE_REQUIREMENTS_MISMATCH"),
+            ("ready", "SCENARIO_REQUIREMENTS_NOT_AUTHORIZED"),
+            ("approval_ref", "SCENARIO_REQUIREMENTS_APPROVAL"),
+        ):
+            aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+            req = pp["scenario_requirements"]
+            path = req["paths"][0]
+            if mode == "missing_state":
+                path["required_states"].pop()
+            elif mode == "extra_state":
+                path["required_states"].append(copy.deepcopy(path["required_states"][0]))
+            elif mode == "image":
+                path["required_states"][0]["managed_images"][0]["row_digest"] = "e"*64
+            elif mode == "unrelated_identity":
+                path["required_states"][0]["managed_images"][0]["identity"] = impact_rule(999)["identity"]
+            elif mode == "missing_transition":
+                path["required_transitions"].pop()
+            elif mode == "extra_transition":
+                path["required_transitions"].append(copy.deepcopy(path["required_transitions"][0]))
+            elif mode == "operation":
+                path["required_transitions"][0]["operation"] = "REMOVE_RULE"
+            elif mode == "missing_path":
+                req["paths"] = []
+            elif mode == "unrelated_path":
+                path["scenario"] = "C07"
+            elif mode == "batch_scope":
+                path["case_requirements"]["batch_boundaries"] = [899, 900, 901]
+            elif mode == "ready":
+                path["disposition"] = "READY"
+            else:
+                req["approval_ref"] = "other-approval"
+            aa["scenario_requirements"] = copy.deepcopy(req)
+            aa["manifest_digest"] = s.digest(pp)
+            with self.subTest(mode=mode), self.assertRaisesRegex(s.SafetyError, code):
+                s.validate_availability_manifest_binding(aa, pp)
+
+    def test_c1b2a_independent_structurally_complete_but_missing_required_path(self):
+        a, p = impact_binding_case()
+        states = [{k: v for k, v in state.items() if k != "state_digest"}
+                  for state in p["availability_impact"]["states"]]
+        # Remove activation and deactivation, leaving a valid inactive-only
+        # setup/cleanup graph with the same managed identities.
+        shorter = [copy.deepcopy(states[i]) for i in (0, 1, 4)]
+        for ordinal, state in enumerate(shorter):
+            state["identity"]["ordinal"] = ordinal
+        block = s.derive_availability_impact(p["week_start"], shorter)
+        self.assertEqual(s.validate_availability_impact(block), block)
+        with self.assertRaisesRegex(s.SafetyError, "REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_availability_scenario_requirements(
+                block, p["scenario_requirements"], a["approval_ref"])
+
+    def test_c1b2a_independent_binding_and_stripping_rejected(self):
+        a, p = impact_binding_case()
+        aa = copy.deepcopy(a)
+        aa["scenario_requirements"]["paths"][0]["reason"] = "other"
+        with self.assertRaisesRegex(s.SafetyError, "SCENARIO_REQUIREMENTS_APPROVAL_MISMATCH"):
+            s.validate_availability_manifest_binding(aa, p)
+        for keys in (("scenario_requirements",), ("availability_impact",),
+                     ("scenario_requirements", "availability_impact")):
+            aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+            for key in keys:
+                del aa[key]
+                del pp[key]
+            aa["manifest_digest"] = s.digest(pp)
+            with self.subTest(keys=keys), self.assertRaises(s.SafetyError):
+                s.validate_availability_manifest_binding(aa, pp)
+            if len(keys) == 1:
+                for call in (lambda: s.validate_approval(aa), lambda: s.validate_ownership_structure(pp),
+                             lambda: s.authorize_window(aa, NOW), lambda: s.scope_expectation(aa, "C08", "T0"),
+                             lambda: s.initial_journal(pp)):
+                    with self.assertRaisesRegex(s.SafetyError, "C1B2_AUTHORITY_DEFERRED"):
+                        call()
+
 
 
 if __name__ == "__main__":
