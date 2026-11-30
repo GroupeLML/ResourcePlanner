@@ -3561,3 +3561,192 @@ def validate_b01_b03_b04_scenario_case(candidate):
     for key in expected:
         require(canonical(candidate[key]) == canonical(expected[key]), "B_MPB_CASE_MISMATCH")
     return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status", "reason")}
+
+
+# C1b.2a-V2b.2b.1: independent B05 address/identity slice specifications.
+# Fixed independent expected codes: resource input, existing contact input,
+# identity relationship, employee failure, selected existing source, mandatory
+# channel, mandatory blocker, existing warning. No observed outcomes.
+_B05_CASES = (
+    ("MISSING", 37, "MISSING", None, "NONE", "MISSING", None, None, "MISSING", None),
+    ("INVALID", 38, "INVALID", None, "NONE", "INVALID", None, None, "INVALID", None),
+    ("VALID", 39, "VALID", None, "NONE", None, None, "CC", None, None),
+    ("CANONICAL-TO-MISSING", 40, "MISSING", "VALID", "PROVEN", "MISSING", "BUSINESS_CONTACT_EMAIL", "TO", None, None),
+    ("CANONICAL-TO-INVALID", 41, "INVALID", "VALID", "PROVEN", "INVALID", "BUSINESS_CONTACT_EMAIL", "TO", None, None),
+    ("CONTACT-MISSING-FALLBACK", 42, "VALID", "MISSING", "PROVEN", None, "RESOURCE_EMAIL", "TO", None, None),
+    ("CONTACT-INVALID-NO-FALLBACK", 43, "VALID", "INVALID", "PROVEN", None, "BUSINESS_CONTACT_EMAIL", "CC", None, "INVALID"),
+    ("CONTACT-MISSING-BOTH", 44, "MISSING", "MISSING", "PROVEN", "MISSING", "RESOURCE_EMAIL", None, "MISSING", "MISSING"),
+    ("UNLINKED-MISSING-CONTACT", 45, "VALID", "MISSING", "UNLINKED", None, "BUSINESS_CONTACT_EMAIL", "CC", None, "MISSING"),
+    ("UNLINKED-EQUAL-NAME", 46, "MISSING", "VALID", "UNLINKED", "MISSING", "BUSINESS_CONTACT_EMAIL", None, "MISSING", None),
+    ("AMBIGUOUS-IDENTITY", 47, "MISSING", "VALID", "AMBIGUOUS", "MISSING", "BUSINESS_CONTACT_EMAIL", None, "MISSING", None),
+    ("AMBIGUOUS-IDENTITY-NO-FALLBACK", 48, "VALID", "MISSING", "AMBIGUOUS", None, "BUSINESS_CONTACT_EMAIL", "CC", None, "MISSING"),
+    ("AMBIGUOUS-COMMA-LIST", 49, "COMMA_LIST", None, "NONE", "AMBIGUOUS", None, None, "AMBIGUOUS", None),
+    ("AMBIGUOUS-SEMICOLON-LIST", 50, "SEMICOLON_LIST", None, "NONE", "AMBIGUOUS", None, None, "AMBIGUOUS", None),
+    ("AMBIGUOUS-MULTIPLE-AT", 51, "MULTIPLE_AT", None, "NONE", "AMBIGUOUS", None, None, "AMBIGUOUS", None),
+    ("BLANK-ADDRESS", 52, "BLANK", None, "NONE", "MISSING", None, None, "MISSING", None),
+    ("HEADER-INJECTION", 53, "CONTROL", None, "NONE", "HEADER_INJECTION", None, None, "HEADER_INJECTION", None),
+)
+_B05_GATED = frozenset({"COMMA_LIST", "SEMICOLON_LIST", "MULTIPLE_AT", "BLANK", "CONTROL"})
+
+
+def b05_mandatory_case_specification():
+    records = []
+    for suffix, _, resource, contact, relation, *_ in _B05_CASES:
+        blocked = ["CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED",
+                   "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED",
+                   "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED"]
+        if contact is not None:
+            blocked.append("COMPLETE_ORIGINATING_PROJECTION_PROFILE_GATED")
+        if resource in _B05_GATED:
+            blocked.extend(("RESOURCE_EMAIL_SHAPE_PROFILE_GATED", "EVIDENCE_DISPOSITION_REVIEW_REQUIRED"))
+        records.append(dict(case_id="B05-" + suffix, scenario="B05",
+            evidence_class="PROFILE_GATED" if resource in _B05_GATED else "SCHEMA_COMPATIBLE_SYNTHETIC",
+            tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+            obligation_source="RUNBOOK_B05", reason="B05_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=blocked))
+    return records
+
+
+def compile_b05_scenario_case(case_id):
+    """Owned S/R slice or explicitly unsupported raw input; never an operational fixture grant."""
+    require(type(case_id) is str, "B05_CASE_IDENTITY")
+    specs = b05_mandatory_case_specification()
+    require(case_id in {s["case_id"] for s in specs}, "B05_CASE_IDENTITY")
+    spec = next(s for s in specs if s["case_id"] == case_id)
+    suffix, ns, resource_kind, contact_kind, relation, failure, selected_source, channel, blocker, warning = next(
+        row for row in _B05_CASES if "B05-" + row[0] == case_id)
+    prefix = f"Q869-B{ns:02d}-00"
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    resource_id, contact_id, project_id = uid(1), uid(3), uid(5)
+    binding = uid(90)
+    display = prefix + "-A"
+
+    def raw(kind, stem):
+        if kind == "MISSING":
+            return None
+        if kind == "INVALID":
+            return stem + "-invalid"
+        if kind == "VALID":
+            return stem + "@example.invalid"
+        # These unsupported strings exist only in the gated behavioral input.
+        if kind == "BLANK":
+            return "  "
+        if kind == "CONTROL":
+            return "a" + chr(64) + "example.test" + chr(10)
+        return ("a" + chr(64) + "example.test" +
+                {"COMMA_LIST": ",", "SEMICOLON_LIST": ";", "MULTIPLE_AT": " "}[kind] +
+                "b" + chr(64) + "example.test")
+
+    resource_raw = raw(resource_kind, display)
+    contact_raw = raw(contact_kind, prefix + "-manager") if contact_kind is not None else None
+    contact_display = display if suffix == "UNLINKED-EQUAL-NAME" else prefix + "-contact"
+    fallback_id = resource_id if relation == "PROVEN" else None
+    inputs = dict(scope="B05_ADDRESS_IDENTITY_SLICE", synthetic_binding=binding,
+                  originating_project_ids=[project_id] if contact_kind is not None else [],
+                  eligible_employee=dict(resource_id=resource_id, display_name=display,
+                      active=True, erp_active=True, canonical_competency_ids=[binding], raw_address=resource_raw),
+                  bound_competency=dict(id=binding, active=True),
+                  existing_contact=None if contact_kind is None else dict(contact_id=contact_id,
+                      display_name=contact_display, raw_address=contact_raw, role="CO_MANAGER",
+                      requested_channel="TO", address_source="BUSINESS_CONTACT_EMAIL",
+                      proven_fallback_resource_id=fallback_id))
+    # These fixed expectations are specified from the matrix, not evaluated
+    # from candidate observations, graph results or actual recipients.
+    def contribution(kind, identity, name, role, requested, source, address, error):
+        return dict(identity=dict(kind=kind, id=identity), display_name=name, role=role,
+                    requested_channel=requested, address_source=source, raw_address=address,
+                    resolved_address=address if error is None else None, address_failure=error)
+
+    mandatory_contribution = contribution("RESOURCE", resource_id, display, "SUPERINTENDENT", "CC",
+                                          "RESOURCE_EMAIL", resource_raw, failure)
+    existing = None
+    if contact_kind is not None:
+        existing_raw = resource_raw if selected_source == "RESOURCE_EMAIL" else contact_raw
+        existing = contribution("CONTACT", contact_id, contact_display, "CO_MANAGER", "TO",
+                                selected_source, existing_raw, warning)
+    recipients = []
+    if existing is not None and warning is None:
+        recipients.append(dict(channel="TO", address=existing["resolved_address"], selected=existing,
+                               contributions=[existing] + ([mandatory_contribution] if channel == "TO" else [])))
+    if channel == "CC":
+        recipients.append(dict(channel="CC", address=resource_raw, selected=mandatory_contribution,
+                               contributions=[mandatory_contribution]))
+    diagnostic = None if failure is None else dict(resource_id=resource_id, display_name=display,
+        reason=failure, action="CORRECT_EMPLOYEE_EMAIL_REGENERATE_PREVIEW")
+    expectation = dict(population_complete=True, binding_diagnostic=None, eligible_resource_ids=[resource_id],
+        employee_address=mandatory_contribution, employee_diagnostic=diagnostic,
+        identity_relationship=relation, canonical_to_resource_id=fallback_id,
+        mandatory=dict(resource_id=resource_id, effective_address=(existing["resolved_address"] if channel == "TO"
+            else resource_raw if channel == "CC" else None), fulfilled_by_existing=channel == "TO",
+            blocker_reason=blocker), mandatory_complete=blocker is None,
+        recipients=recipients, unusable_existing=[] if warning is None else [existing])
+    if resource_kind in _B05_GATED:
+        # Not a managed fixture and not an approved alternative evidence
+        # classification. Preserve exact existing behavioral regression identity.
+        return dict(spec, fixture=None, gated_input=dict(model="Resource", field="email",
+            profile_rejection="UNSAFE_EMAIL", inputs=inputs, input_digest=digest(inputs),
+            expectation=expectation, expectation_digest=digest(expectation),
+            evidence_reference=dict(file="tests/test_superintendent_recipient_resolution.py",
+                source_blob="c1f7f0e2b9c2e2a5ff81f9cd5dd8441815d4c4c7",
+                test_class="SuperintendentAddressTests",
+                test_method="test_missing_invalid_ambiguous_and_injection_are_distinct",
+                scope="RAW_ADDRESS_RESOLUTION_ONLY")))
+    component = _b_identity_component(ns, 0, ambiguous=relation == "AMBIGUOUS")
+    employee = _bmp_modified(component["a"], email=resource_raw)
+    competency = _bmp_row("Competency", dict(id=binding, name=prefix + "-bound",
+        description=None, active=True, sort_order=0, resource_class_code=None,
+        resource_class_version=1, created_at=_B_MPB_STAMP, updated_at=_B_MPB_STAMP))
+    roots = [employee, competency]
+    users = []
+    links = [_bmp_row("ResourceCompetency", dict(resource_id=resource_id, competency_id=binding),
+        [_b_identity_reference("resource_id", employee), _b_identity_reference("competency_id", competency)])]
+    if contact_kind is not None:
+        contact = _bmp_modified(component["contact"], email=contact_raw, display_name=contact_display)
+        user = component["user"]
+        if relation == "UNLINKED":
+            contact = _bmp_modified(contact, external_system="ACUMATICA")
+            user = _bmp_modified(user, employee_external_id=None)
+        project = _bmp_modified(component["project"], project_manager_external_id=None)
+        roots.extend((contact, project))
+        if relation == "AMBIGUOUS":
+            roots.append(component["b"])
+        users.append(user)
+        links.append(_bmp_row("ProjectCoManager", dict(project_id=project_id,
+            business_contact_id=contact_id, created_at=_B_MPB_STAMP, created_by_user_id=uid(4)),
+            [_b_identity_reference("project_id", project), _b_identity_reference("business_contact_id", contact),
+             _b_identity_reference("created_by_user_id", user)]))
+    stages = [("BASELINE", "NONE", [], None, None),
+              ("SETUP", "ADD_ROOTS", roots, None, None)]
+    if users:
+        stages.append(("SETUP", "ADD_USERS", roots + users, None, None))
+    stages.extend((("SETUP", "ADD_LINKS", roots + users + links, None, None),
+                   ("READ", "READ_CURRENT", roots + users + links, None,
+                    dict(inputs=inputs, expected_obligations=expectation)),
+                   ("CLEANUP", "REMOVE_LINKS", roots + users, None, None)))
+    if users:
+        stages.append(("CLEANUP", "REMOVE_USERS", roots, None, None))
+    stages.append(("CLEANUP", "REMOVE_ROOTS", [], None, None))
+    return json.loads(canonical(dict(spec, fixture=_bmp_path(case_id, "B05", stages), gated_input=None)))
+
+
+def validate_b05_scenario_case(candidate):
+    fields(candidate, "case_id scenario evidence_class tier disposition physical_status obligation_source reason blocked_by fixture gated_input")
+    require(candidate["tier"] is None, "B05_TIER_UNAUTHORIZED")
+    require(candidate["disposition"] == "BLOCKED" and candidate["physical_status"] == "NOT_RUN",
+            "B05_CASE_NOT_AUTHORIZED")
+    expected = compile_b05_scenario_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B05_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status", "reason")}
+
+
+def validate_b05_scenario_cases(candidates):
+    require(type(candidates) is list, "B05_CASE_INVENTORY")
+    mandatory = [s["case_id"] for s in b05_mandatory_case_specification()]
+    seen = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B05_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in mandatory and key not in seen, "B05_CASE_INVENTORY")
+        seen[key] = candidate
+    require(set(seen) == set(mandatory), "B05_CASE_INVENTORY")
+    return [validate_b05_scenario_case(seen[key]) for key in mandatory]

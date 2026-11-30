@@ -273,3 +273,34 @@ B03-LEGACY-TEXT-ONLY independently specifies the relevant subset (not the comple
 Immutable supporting reference: tests/test_superintendent_population.py blob 0656c249c4308c98bf90222d2debabc347518263, SuperintendentPopulationTests.test_canonical_membership_and_independent_active_flags. Historical source head b0075fedf709f379e244a9a3c1cf3b4478e41aa5, CI #3295/run 46461349199/job 141998219800/attempt 1, PASS, in-memory SQLite. The test directly asserts completeness, exact eligible IDs and null returned email; it does not separately assert diagnostic or address-source metadata. The other stated expectations are independent obligations, not newly observed test assertions. Historical execution is not corrective-head evidence. Later independent V3/V4 evaluation/binding must identify actual source head, test blob, test identity, run/job/attempt and executed outcome; no such machinery is implemented here.
 
 No managed image, manifest, approval, grant, operational planning, mutation, tier or readiness authority can arise from this record. The Resource profile remains unchanged, competencies=null; a separately reviewed physical representation is mandatory before complete physical B03 qualification. V4 and C1b.2b must retain this blocker; C1b.3 must not implicitly admit the unsupported shape. Q2 readiness, Q3 execution authorization and Q4 acceptance cannot substitute SQLite evidence for required SQL Server coverage. No waiver, profile widening, physical adapter, outcome evaluation or activation.
+
+
+### V2b.2b.1 — B05 independent recipient-address completeness (early Draft checkpoint)
+
+B05 CAN, S -> R; standalone owned address/identity slices only. Fixed inventory: 12 proposed SCHEMA_COMPATIBLE_SYNTHETIC managed cases and five PROFILE_GATED cases. Every record is tier=null/BLOCKED/NOT_RUN. No actual outcome, grant, physical or populated-DEV/global allocation evidence is claimed. The following matrix is independently specified; each case retains the eligible bound Resource, its raw Resource.email, display identity and complete population. MISSING/INVALID/AMBIGUOUS/HEADER_INJECTION are the accepted address failure identities; the employee diagnostic retains Resource identity and display name and requires employee-card email correction and preview regeneration. A valid canonical To may fulfill the obligation while the underlying employee diagnostic remains.
+
+| B05 case suffix | Independent obligation |
+| --- | --- |
+| MISSING | Null Resource email, MISSING mandatory blocker, no recipient. |
+| INVALID | Namespace-only malformed Resource email, INVALID mandatory blocker, no repair. |
+| VALID | Valid synthetic non-deliverable Resource email, mandatory CC and RESOURCE_EMAIL provenance. |
+| CANONICAL-TO-MISSING | Proven co-manager To with usable contact address fulfills missing Resource email; mandatory provenance retained. |
+| CANONICAL-TO-INVALID | Proven co-manager To with usable contact address fulfills invalid Resource email; raw invalid contribution retained. |
+| CONTACT-MISSING-FALLBACK | Proven unique Resource with usable email supplies co-manager To when contact address is missing. |
+| CONTACT-INVALID-NO-FALLBACK | Invalid contact remains an unusable existing-recipient warning, not repaired; valid mandatory Resource independently supplies CC. |
+| CONTACT-MISSING-BOTH | Proven fallback has missing Resource email; missing mandatory blocker and existing-recipient warning remain separate. |
+| UNLINKED-MISSING-CONTACT | No Resource fallback for unlinked missing contact; valid mandatory Resource independently supplies CC. |
+| UNLINKED-EQUAL-NAME | Equal display name and valid unlinked contact To do not fulfill missing Resource email. |
+| AMBIGUOUS-IDENTITY | Distinct-ID bridge with noneligible competitor, valid contact To remains usable but cannot fulfill missing Resource email. |
+| AMBIGUOUS-IDENTITY-NO-FALLBACK | Same bridge with missing contact cannot select a usable Resource fallback; independent mandatory CC remains valid. |
+| AMBIGUOUS-COMMA-LIST | Raw multiple-mailbox comma list, AMBIGUOUS; no managed fixture. |
+| AMBIGUOUS-SEMICOLON-LIST | Raw multiple-mailbox semicolon list, AMBIGUOUS; no managed fixture. |
+| AMBIGUOUS-MULTIPLE-AT | Raw space-separated multiple mailboxes, AMBIGUOUS; no managed fixture. |
+| BLANK-ADDRESS | Raw whitespace-only string, MISSING; no managed fixture. |
+| HEADER-INJECTION | Raw trailing newline, HEADER_INJECTION; no managed fixture. |
+
+All contact cases are bounded canonical RP co-manager nomination/address slices with a separate unresolved complete-originating-projection blocker. Physical owned setup: roots, users when present, membership and nomination links; nonmutating read; links/users/roots cleanup in dependency order. Independently specified exact population, primary/fallback authority, identity relation, selected envelope/contributions, employee diagnostic, mandatory fulfillment/blocker and unrelated unusable existing-recipient warnings. No unconditional fallback ban: only missing primary plus proven equivalent Resource permits fallback; invalid contact never falls back. No name or address-based identity proof, no generator scenario. Prospective path inventory from static stage enumeration: 90 states, 78 transitions, 12 reads, zero writers; executable verification remains required.
+
+The five raw-input controls explicitly remain PROFILE_GATED, fixture=null, RESOURCE_EMAIL_SHAPE_PROFILE_GATED and EVIDENCE_DISPOSITION_REVIEW_REQUIRED. Reviewed _synthetic_email permits null, Q869 namespace-only malformed values and namespace addresses at example.invalid, not lists, blank strings or control characters. Gated records specify concrete independent inputs/expectations and digests, and exact existing raw-address regression reference tests/test_superintendent_recipient_resolution.py blob c1f7f0e2b9c2e2a5ff81f9cd5dd8441815d4c4c7, SuperintendentAddressTests.test_missing_invalid_ambiguous_and_injection_are_distinct. This reference supports raw-address resolution only, not full population/composition execution or physical coverage. Do not apply B03-specific NON_MANAGED_BEHAVIORAL approval to B05. Separate PO/Architect evidence disposition and physical representation remain required; stop those representations here. No profile widening, waiver, operational fallback, private normalization reuse, actual acquisition or database work.
+
+Regression coverage: independent case/expected code matrix and actual domain resolution/identity/composition assertions, exact source reference and profile rejection, S/R/cleanup graph/digests, wrong case inventory and authority, unowned references, false fulfillment/fallback, and an otherwise self-consistent independently wrong address graph rejected. Exact starting-compiler trusted Git blob replay covers all 39 accepted records, retains both prior replay regressions and B03 physical blocker. Full new methods and managed paths are deferred to unchanged exact-head CI.

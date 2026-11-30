@@ -3432,5 +3432,370 @@ class ManagerPopulationBindingScenarioTests(unittest.TestCase):
                                  "SCHEMA_COMPATIBLE_SYNTHETIC")
 
 
+class B05ScenarioCompilerTests(unittest.TestCase):
+    # Independent case/expectation matrix, not read from the compiler.
+    # ns, suffix, resource raw kind, contact raw kind, canonical relationship,
+    # employee diagnostic, mandatory channel, existing selected source, warning
+    MATRIX = (
+        (37, "MISSING", "M", None, "NONE", "MISSING", None, None, None),
+        (38, "INVALID", "I", None, "NONE", "INVALID", None, None, None),
+        (39, "VALID", "V", None, "NONE", None, "CC", None, None),
+        (40, "CANONICAL-TO-MISSING", "M", "V", "PROVEN", "MISSING", "TO", "BUSINESS_CONTACT_EMAIL", None),
+        (41, "CANONICAL-TO-INVALID", "I", "V", "PROVEN", "INVALID", "TO", "BUSINESS_CONTACT_EMAIL", None),
+        (42, "CONTACT-MISSING-FALLBACK", "V", "M", "PROVEN", None, "TO", "RESOURCE_EMAIL", None),
+        (43, "CONTACT-INVALID-NO-FALLBACK", "V", "I", "PROVEN", None, "CC", "BUSINESS_CONTACT_EMAIL", "INVALID"),
+        (44, "CONTACT-MISSING-BOTH", "M", "M", "PROVEN", "MISSING", None, "RESOURCE_EMAIL", "MISSING"),
+        (45, "UNLINKED-MISSING-CONTACT", "V", "M", "UNLINKED", None, "CC", "BUSINESS_CONTACT_EMAIL", "MISSING"),
+        (46, "UNLINKED-EQUAL-NAME", "M", "V", "UNLINKED", "MISSING", None, "BUSINESS_CONTACT_EMAIL", None),
+        (47, "AMBIGUOUS-IDENTITY", "M", "V", "AMBIGUOUS", "MISSING", None, "BUSINESS_CONTACT_EMAIL", None),
+        (48, "AMBIGUOUS-IDENTITY-NO-FALLBACK", "V", "M", "AMBIGUOUS", None, "CC", "BUSINESS_CONTACT_EMAIL", "MISSING"),
+    )
+    GATED = (
+        (49, "AMBIGUOUS-COMMA-LIST", "a" + chr(64) + "example.test,b" + chr(64) + "example.test", "AMBIGUOUS"),
+        (50, "AMBIGUOUS-SEMICOLON-LIST", "a" + chr(64) + "example.test;b" + chr(64) + "example.test", "AMBIGUOUS"),
+        (51, "AMBIGUOUS-MULTIPLE-AT", "a" + chr(64) + "example.test b" + chr(64) + "example.test", "AMBIGUOUS"),
+        (52, "BLANK-ADDRESS", "  ", "MISSING"),
+        (53, "HEADER-INJECTION", "a" + chr(64) + "example.test\n", "HEADER_INJECTION"),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B05-" + row[1] for row in cls.MATRIX + cls.GATED]
+        cls.cases = {key: s.compile_b05_scenario_case(key) for key in cls.keys}
+
+    @staticmethod
+    def uid(ns, slot):
+        return f"86910000-0000-4000-8000-{ns:02d}{slot:010d}"
+
+    def test_v2b2b1_b05_independent_inventory_and_blocked_authority(self):
+        self.assertEqual([x["case_id"] for x in s.b05_mandatory_case_specification()], self.keys)
+        records = list(self.cases.values())
+        accepted = s.validate_b05_scenario_cases(list(reversed(records)))
+        self.assertEqual([r["case_id"] for r in accepted], self.keys)
+        self.assertEqual([r["evidence_class"] for r in accepted],
+                         ["SCHEMA_COMPATIBLE_SYNTHETIC"]*12 + ["PROFILE_GATED"]*5)
+        for record in records:
+            self.assertEqual((record["tier"], record["disposition"], record["physical_status"]),
+                             (None, "BLOCKED", "NOT_RUN"))
+            for reason in ("CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED", "PHYSICAL_EXECUTION",
+                           "INDEPENDENT_OUTCOME", "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED"):
+                self.assertIn(reason, record["blocked_by"])
+            for mutation in (dict(tier="T0"), dict(disposition="READY"), dict(physical_status="PASS"),
+                             dict(grants=[]), dict(blocked_by=[])):
+                with self.assertRaises(s.SafetyError):
+                    s.validate_b05_scenario_case(dict(record, **mutation))
+        for i in range(len(records)):
+            with self.assertRaisesRegex(s.SafetyError, "B05_CASE_INVENTORY"):
+                s.validate_b05_scenario_cases(records[:i] + records[i+1:])
+        for bad in (records + [records[0]], records[:-1] + [dict(records[-1], case_id="B05-UNKNOWN")]):
+            with self.assertRaisesRegex(s.SafetyError, "B05_CASE_INVENTORY"):
+                s.validate_b05_scenario_cases(bad)
+        with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+            s.validate_b05_scenario_cases([dict(records[1], case_id=records[0]["case_id"])] + records[1:])
+
+    def test_v2b2b1_b05_managed_inputs_and_independent_domain_obligations(self):
+        from app.domain.communication_recipient_identity import (
+            RecipientIdentity, ResourceIdentityFact, ContactIdentityFact, UserIdentityFact,
+            build_recipient_identity_index_v1,
+        )
+        from app.domain.communication_recipient_composition import (
+            RecipientCandidate, contact_rooted_candidate_v1, compose_mandatory_recipients_v1,
+        )
+        from app.domain.superintendent_population import SuperintendentEmployee, SuperintendentPopulation
+
+        def raw(kind, stem):
+            return {"M": None, "I": stem + "-invalid", "V": stem + "@example.invalid"}[kind]
+
+        def code(failure):
+            return failure.value if failure is not None else None
+
+        def view(contribution):
+            return (contribution.identity.kind, contribution.identity.id, contribution.display_name,
+                    contribution.role, contribution.requested_channel, contribution.address_source,
+                    contribution.resolution.address, code(contribution.resolution.failure))
+
+        def expected_view(contribution):
+            return (contribution["identity"]["kind"], contribution["identity"]["id"], contribution["display_name"],
+                    contribution["role"], contribution["requested_channel"], contribution["address_source"],
+                    contribution["resolved_address"], contribution["address_failure"])
+
+        for ns, suffix, rk, ck, relation, failure, channel, source, warning in self.MATRIX:
+            with self.subTest(case=suffix):
+                record = self.cases["B05-" + suffix]
+                f = record["fixture"]
+                read, = f["reads"]
+                rows = f["states"][read["ordinal"]]["rows"]
+                values = {}
+                for row in rows:
+                    values.setdefault(row["identity"]["model"], []).append(row["values"])
+                rid, cid, pid, bid = (self.uid(ns, n) for n in (1, 3, 5, 90))
+                name = f"Q869-B{ns:02d}-00-A"
+                employee = next(row for row in values["Resource"] if row["id"] == rid)
+                self.assertEqual((employee["name"], employee["email"], employee["active"], employee["erp_active"]),
+                                 (name, raw(rk, name), True, True))
+                self.assertIsNone(employee["competencies"])
+                self.assertEqual(values["ResourceCompetency"], [dict(resource_id=rid, competency_id=bid)])
+                self.assertEqual([(v["id"], v["active"]) for v in values["Competency"]], [(bid, True)])
+                self.assertEqual({r["id"] for r in values["Resource"]},
+                                 {rid, self.uid(ns, 2)} if relation == "AMBIGUOUS" else {rid})
+                self.assertEqual(read["inputs"]["eligible_employee"], dict(resource_id=rid, display_name=name,
+                    active=True, erp_active=True, canonical_competency_ids=[bid], raw_address=raw(rk, name)))
+                self.assertEqual(read["inputs"]["synthetic_binding"], bid)
+                self.assertEqual(read["inputs"]["bound_competency"], dict(id=bid, active=True))
+                index = build_recipient_identity_index_v1(
+                    [ResourceIdentityFact(r["id"], r["external_id"]) for r in values["Resource"]],
+                    [ContactIdentityFact(r["id"], r["external_system"], r["external_entity"], r["external_id"])
+                     for r in values.get("BusinessContact", [])],
+                    [UserIdentityFact(r["id"], r["employee_external_id"], r["business_contact_id"])
+                     for r in values.get("AppUser", [])])
+                resource_identity = RecipientIdentity("RESOURCE", rid)
+                contact_identity = RecipientIdentity("CONTACT", cid)
+                existing = []
+                if ck is not None:
+                    contact, = values["BusinessContact"]
+                    user, = values["AppUser"]
+                    project, = values["Project"]
+                    nomination, = values["ProjectCoManager"]
+                    contact_name = name if suffix == "UNLINKED-EQUAL-NAME" else f"Q869-B{ns:02d}-00-contact"
+                    contact_raw = raw(ck, f"Q869-B{ns:02d}-00-manager")
+                    self.assertEqual((contact["id"], contact["display_name"], contact["email"], contact["active"]),
+                                     (cid, contact_name, contact_raw, True))
+                    self.assertEqual((user["id"], user["business_contact_id"], user["active"], user["roles_json"]),
+                                     (self.uid(ns, 4), cid, True, "[]"))
+                    self.assertEqual((project["id"], project["project_manager_external_id"]), (pid, None))
+                    self.assertEqual((nomination["project_id"], nomination["business_contact_id"],
+                                      nomination["created_by_user_id"]), (pid, cid, self.uid(ns, 4)))
+                    self.assertEqual(read["inputs"]["originating_project_ids"], [pid])
+                    self.assertEqual(read["inputs"]["existing_contact"], dict(contact_id=cid, display_name=contact_name,
+                        raw_address=contact_raw, role="CO_MANAGER", requested_channel="TO",
+                        address_source="BUSINESS_CONTACT_EMAIL",
+                        proven_fallback_resource_id=rid if relation == "PROVEN" else None))
+                    self.assertIn("COMPLETE_ORIGINATING_PROJECTION_PROFILE_GATED", record["blocked_by"])
+                    self.assertEqual(index.equivalent(resource_identity, contact_identity), relation == "PROVEN")
+                    if relation == "AMBIGUOUS":
+                        component = frozenset((resource_identity, contact_identity, RecipientIdentity("USER", user["id"]),
+                                               RecipientIdentity("RESOURCE", self.uid(ns, 2))))
+                        self.assertEqual(index.components[resource_identity], component)
+                        self.assertEqual(index.ambiguous, component)
+                        self.assertNotEqual(employee["external_id"], contact["external_id"])
+                    elif relation == "UNLINKED":
+                        self.assertEqual(contact["external_system"], "ACUMATICA")
+                        self.assertIsNone(user["employee_external_id"])
+                        self.assertFalse(index.ambiguous)
+                    primary = RecipientCandidate(contact_identity, contact_name, "CO_MANAGER", "TO",
+                                                 contact_raw, "BUSINESS_CONTACT_EMAIL")
+                    fallback = RecipientCandidate(resource_identity, name, "CO_MANAGER", "TO",
+                                                  employee["email"], "RESOURCE_EMAIL")
+                    # Explicit negative probe: even presenting a usable fallback
+                    # candidate cannot create equivalence for an unlinked bridge.
+                    selected = contact_rooted_candidate_v1(primary, fallback, index)
+                    self.assertEqual(selected.address_source, source)
+                    self.assertEqual(selected.email, employee["email"] if source == "RESOURCE_EMAIL" else contact_raw)
+                    existing.append(selected)
+                else:
+                    self.assertEqual(set(values), {"Resource", "Competency", "ResourceCompetency"})
+                    self.assertEqual(read["inputs"]["originating_project_ids"], [])
+                    self.assertIsNone(read["inputs"]["existing_contact"])
+                result = compose_mandatory_recipients_v1(
+                    SuperintendentPopulation(bid, (SuperintendentEmployee(rid, name, employee["email"]),)),
+                    existing, index)
+                expected = read["expected_obligations"]
+                mandatory, = result.mandatory
+                diagnostic = mandatory.employee.diagnostic
+                blocker = failure if channel is None else None
+                self.assertTrue(result.population.complete)
+                self.assertEqual([e.resource_id for e in result.population.employees], [rid])
+                self.assertEqual(mandatory.employee.employee.resource_id, rid)
+                self.assertEqual(code(mandatory.employee.resolution.failure), failure)
+                self.assertEqual(code(diagnostic.reason) if diagnostic else None, failure)
+                if diagnostic:
+                    self.assertEqual((diagnostic.resource_id, diagnostic.display_name), (rid, name))
+                    self.assertIn(rid, diagnostic.message)
+                    self.assertIn(name, diagnostic.message)
+                self.assertEqual(code(mandatory.blocker.reason) if mandatory.blocker else None, blocker)
+                self.assertEqual(mandatory.fulfilled_by_existing, channel == "TO")
+                effective = (existing[0].email if channel == "TO" else employee["email"] if channel == "CC" else None)
+                self.assertEqual(mandatory.effective_address, effective)
+                self.assertEqual(result.mandatory_complete, blocker is None)
+                self.assertEqual([code(w.resolution.failure) for w in result.unusable_existing], [] if warning is None else [warning])
+                self.assertEqual(expected["population_complete"], True)
+                self.assertIsNone(expected["binding_diagnostic"])
+                self.assertEqual(expected["eligible_resource_ids"], [rid])
+                self.assertEqual(expected["identity_relationship"], relation)
+                self.assertEqual(expected["canonical_to_resource_id"], rid if relation == "PROVEN" else None)
+                self.assertEqual(expected["mandatory"], dict(resource_id=rid, effective_address=effective,
+                    fulfilled_by_existing=channel == "TO", blocker_reason=blocker))
+                self.assertEqual(expected["mandatory_complete"], blocker is None)
+                self.assertEqual(expected["employee_diagnostic"], None if failure is None else dict(
+                    resource_id=rid, display_name=name, reason=failure, action="CORRECT_EMPLOYEE_EMAIL_REGENERATE_PREVIEW"))
+                self.assertEqual(expected["employee_address"], dict(identity=dict(kind="RESOURCE", id=rid),
+                    display_name=name, role="SUPERINTENDENT", requested_channel="CC", address_source="RESOURCE_EMAIL",
+                    raw_address=employee["email"], resolved_address=employee["email"] if failure is None else None,
+                    address_failure=failure))
+                self.assertEqual([(r.channel, r.address, view(r.selected), [view(c) for c in r.contributions])
+                                  for r in result.recipients],
+                                 [(r["channel"], r["address"], expected_view(r["selected"]),
+                                   [expected_view(c) for c in r["contributions"]]) for r in expected["recipients"]])
+                self.assertEqual([view(w) for w in result.unusable_existing],
+                                 [expected_view(w) for w in expected["unusable_existing"]])
+
+    def test_v2b2b1_b05_profile_gates_and_exact_behavioral_reference(self):
+        import hashlib
+        from app.domain.superintendent_recipient_resolution import resolve_address_v1
+        reference = dict(file="tests/test_superintendent_recipient_resolution.py",
+            source_blob="c1f7f0e2b9c2e2a5ff81f9cd5dd8441815d4c4c7", test_class="SuperintendentAddressTests",
+            test_method="test_missing_invalid_ambiguous_and_injection_are_distinct", scope="RAW_ADDRESS_RESOLUTION_ONLY")
+        source = (Path(s.__file__).resolve().parent.parent / reference["file"]).read_bytes()
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest(),
+                         reference["source_blob"])
+        for ns, suffix, raw, failure in self.GATED:
+            with self.subTest(case=suffix):
+                record = self.cases["B05-" + suffix]
+                self.assertIsNone(record["fixture"])
+                self.assertEqual(record["evidence_class"], "PROFILE_GATED")
+                self.assertIn("EVIDENCE_DISPOSITION_REVIEW_REQUIRED", record["blocked_by"])
+                gated = record["gated_input"]
+                self.assertEqual((gated["model"], gated["field"], gated["profile_rejection"]),
+                                 ("Resource", "email", "UNSAFE_EMAIL"))
+                self.assertEqual(gated["evidence_reference"], reference)
+                self.assertEqual(gated["inputs"]["eligible_employee"]["raw_address"], raw)
+                self.assertEqual(gated["inputs"]["eligible_employee"]["resource_id"], self.uid(ns, 1))
+                self.assertEqual(gated["inputs"]["eligible_employee"]["canonical_competency_ids"], [self.uid(ns, 90)])
+                self.assertEqual(gated["input_digest"], s.digest(gated["inputs"]))
+                self.assertEqual(gated["expectation_digest"], s.digest(gated["expectation"]))
+                with self.assertRaisesRegex(s.SafetyError, "UNSAFE_EMAIL"):
+                    s._synthetic_email(raw)
+                actual = resolve_address_v1(raw)
+                self.assertIsNone(actual.address)
+                self.assertEqual(actual.failure.value, failure)
+                self.assertTrue(gated["expectation"]["population_complete"])
+                self.assertEqual(gated["expectation"]["eligible_resource_ids"], [self.uid(ns, 1)])
+                self.assertEqual(gated["expectation"]["mandatory"]["blocker_reason"], failure)
+                self.assertFalse(gated["expectation"]["mandatory_complete"])
+                self.assertEqual(gated["expectation"]["recipients"], [])
+                for replacement in (dict(fixture={}), dict(evidence_class="NON_MANAGED_BEHAVIORAL")):
+                    with self.assertRaises(s.SafetyError):
+                        s.validate_b05_scenario_case(dict(record, **replacement))
+
+    def test_v2b2b1_b05_owned_setup_read_cleanup_and_digests(self):
+        counts = [0, 0, 0]
+        for ns, suffix, _, ck, *_ in self.MATRIX:
+            f = self.cases["B05-" + suffix]["fixture"]
+            states, edges = f["states"], f["transitions"]
+            expected_ops = ["ADD_ROOTS"] + (["ADD_USERS"] if ck is not None else [])
+            expected_ops += ["ADD_LINKS", "READ_CURRENT", "REMOVE_LINKS"]
+            expected_ops += (["REMOVE_USERS"] if ck is not None else []) + ["REMOVE_ROOTS"]
+            self.assertEqual([e["operation"] for e in edges], expected_ops)
+            self.assertEqual(states[0]["rows"], [])
+            self.assertEqual(states[-1]["rows"], [])
+            for i, state in enumerate(states):
+                self.assertEqual(state["identity"]["ordinal"], i)
+                self.assertEqual(state["resource_multiplicity"], [])
+                self.assertEqual(state["state_digest"], s.digest({k: v for k, v in state.items() if k != "state_digest"}))
+                if state["rows"]:
+                    s.reconcile_managed_graph(state["rows"])
+                for row in state["rows"]:
+                    self.assertEqual(row["expected_row_digest"], s.managed_row_digest(row["identity"]["model"], row["values"]))
+            for i, edge in enumerate(edges):
+                old, new = states[i:i+2]
+                self.assertIsNone(edge["writer"])
+                self.assertEqual((edge["before_digest"], edge["after_digest"]), (old["state_digest"], new["state_digest"]))
+                if edge["operation"] == "READ_CURRENT":
+                    self.assertEqual(old["rows"], new["rows"])
+                    self.assertEqual(edge["changes"], [])
+                else:
+                    self.assertTrue(all((c["before_digest"] is None) != (c["after_digest"] is None) for c in edge["changes"]))
+            read, = f["reads"]
+            self.assertEqual(read["state_digest"], states[read["ordinal"]]["state_digest"])
+            counts[0] += len(states)
+            counts[1] += len(edges)
+            counts[2] += len(f["reads"])
+        self.assertEqual(counts, [90, 78, 12])
+
+    def test_v2b2b1_b05_tampered_and_self_consistent_wrong_paths_rejected(self):
+        key = "B05-CANONICAL-TO-MISSING"
+        for mutate in (
+            lambda f: f["reads"][0]["inputs"]["eligible_employee"].update(resource_id=self.uid(40, 99)),
+            lambda f: f["reads"][0]["inputs"]["eligible_employee"].update(canonical_competency_ids=[]),
+            lambda f: f["reads"][0]["inputs"]["eligible_employee"].update(raw_address="Q869-wrong"),
+            lambda f: f["reads"][0]["expected_obligations"].update(population_complete=False),
+            lambda f: f["reads"][0]["expected_obligations"].update(eligible_resource_ids=[]),
+            lambda f: f["reads"][0]["expected_obligations"].update(employee_diagnostic=None),
+            lambda f: f["reads"][0]["expected_obligations"]["employee_address"].update(resolved_address="Q869-false"),
+            lambda f: f["reads"][0]["expected_obligations"]["recipients"][0].update(contributions=[]),
+            lambda f: f["reads"][0]["expected_obligations"]["recipients"][0]["selected"].update(address_source="APP_USER_EMAIL"),
+            lambda f: f["transitions"].reverse(),
+            lambda f: f["transitions"][3].update(writer={}),
+            lambda f: f["states"][2].update(state_digest="0"*64),
+            lambda f: f["states"][2]["rows"][0].update(expected_row_digest="0"*64),
+        ):
+            bad = copy.deepcopy(self.cases[key])
+            mutate(bad["fixture"])
+            with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                s.validate_b05_scenario_case(bad)
+        bad = copy.deepcopy(self.cases["B05-AMBIGUOUS-IDENTITY"])
+        bad["fixture"]["reads"][0]["expected_obligations"]["mandatory"].update(
+            fulfilled_by_existing=True, blocker_reason=None)
+        with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+            s.validate_b05_scenario_case(bad)
+        bad = copy.deepcopy(self.cases["B05-CONTACT-INVALID-NO-FALLBACK"])
+        bad["fixture"]["reads"][0]["expected_obligations"]["recipients"][0]["selected"].update(
+            address_source="BUSINESS_CONTACT_EMAIL")
+        with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+            s.validate_b05_scenario_case(bad)
+        bad = copy.deepcopy(self.cases[key])
+        fixture = bad["fixture"]
+        rows = fixture["states"][fixture["reads"][0]["ordinal"]]["rows"]
+        nomination = next(r for r in rows if r["identity"]["model"] == "ProjectCoManager")
+        nomination["values"]["created_by_user_id"] = self.uid(40, 99)
+        nomination["expected_row_digest"] = s.managed_row_digest("ProjectCoManager", nomination["values"])
+        with self.assertRaises(s.SafetyError):
+            s.reconcile_managed_graph(rows)
+        with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+            s.validate_b05_scenario_case(bad)
+
+        # Independently incorrect address with every state, edge, read and
+        # digest made consistent. A valid owned graph is not the case oracle.
+        wrong = copy.deepcopy(self.cases["B05-VALID"])
+        old = "Q869-B39-00-A@example.invalid"
+        new = "Q869-B39-00-replacement@example.invalid"
+        fixture = wrong["fixture"]
+        read = fixture["reads"][0]
+        read = json.loads(json.dumps({k: v for k, v in read.items() if k not in ("ordinal", "state_digest")}).replace(old, new))
+        stages = []
+        for i, state in enumerate(fixture["states"]):
+            stage = state["identity"]["stage"]
+            rows = [s._bmp_modified(r, email=new) if r["identity"]["model"] == "Resource" else r for r in state["rows"]]
+            operation = "NONE" if i == 0 else fixture["transitions"][i-1]["operation"]
+            stages.append((stage, operation, rows, None, read if stage == "READ" else None))
+        wrong["fixture"] = s._bmp_path("B05-VALID", "B05", stages)
+        with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+            s.validate_b05_scenario_case(wrong)
+
+    def test_v2b2b1_preserve_all_39_accepted_records_exact_starting_source(self):
+        import hashlib
+        source = Path(s.__file__).read_bytes()
+        marker = b"\n\n# C1b.2a-V2b.2b.1: independent B05 address/identity slice specifications."
+        parent, found, _ = source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(parent)).encode() + b"\0" + parent).hexdigest(),
+                         "e5abf8fbe45c7a0e9db9e499f0039e3d373c15d5")
+        namespace = {"__name__": "q869_v2b2b1_parent", "__file__": s.__file__}
+        exec(compile(parent, "q869_v2b2b1_parent", "exec"), namespace)
+        c08 = ("C08-B0899", "C08-B0900", "C08-B0901", "C08-B1802", "C08-S-GLOBAL-EMPTY",
+               "C08-S-MULTI-CLASS", "C08-S-OUT-OF-WEEK")
+        identity = [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row]
+        mpb = [f"{scenario}-{suffix}" for scenario, suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items()
+               for suffix in suffixes]
+        self.assertEqual((len(c08), len(identity), len(mpb)), (7, 16, 16))
+        for name, keys, args in (("compile_c08_scenario_case", c08, ("2030-01-07",)),
+                                 ("compile_b06_b11_scenario_case", identity, ()),
+                                 ("compile_b01_b03_b04_scenario_case", mpb, ())):
+            for key in keys:
+                with self.subTest(case=key):
+                    self.assertEqual(s.canonical(namespace[name](key, *args)),
+                                     s.canonical(getattr(s, name)(key, *args)))
+
+
 if __name__ == "__main__":
     unittest.main()
