@@ -2938,5 +2938,385 @@ class B06B11ScenarioCompilerTests(unittest.TestCase):
                 s.validate_plan(rebound, bad)
 
 
+
+class ManagerPopulationBindingScenarioTests(unittest.TestCase):
+    # Runbook inventory is independent of the compiler's internal case table.
+    MATRIX = {
+        "B01": ("ERP-ONLY", "HIDDEN-NOMINATION", "DISTINCT-NOMINATION"),
+        "B03": ("GLOBAL-MIXED", "LEGACY-TEXT-ONLY"),
+        "B04": ("ACTIVE-BINDING", "RENAME-BINDING", "EMPTY-POPULATION", "INACTIVE-BINDING",
+                "MISSING-BINDING", "BLANK-BINDING", "UNKNOWN-BINDING", "INEXACT-BINDING",
+                "PADDED-BINDING", "OVERLONG-BINDING", "ACTIVITY-TRANSITIONS"),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = {f"{scenario}-{suffix}": s.compile_b01_b03_b04_scenario_case(f"{scenario}-{suffix}")
+                     for scenario, suffixes in cls.MATRIX.items() for suffix in suffixes}
+
+    @staticmethod
+    def uid(namespace, slot):
+        return f"86910000-0000-4000-8000-{namespace:02d}{slot:010d}"
+
+    @staticmethod
+    def cid(namespace, slot=90):
+        return f"8692a000-0000-4000-8000-{namespace:02d}{slot:010d}"
+
+    def candidate(self, key):
+        return copy.deepcopy(self.cases[key])
+
+    def image(self, fixture, read_index=0):
+        return fixture["states"][fixture["reads"][read_index]["ordinal"]]["rows"]
+
+    def row(self, rows, model, key):
+        return next(r for r in rows if r["identity"] == dict(model=model, key=key))
+
+    def test_v2b2a_independent_inventory_and_fail_closed_status(self):
+        specs = s.b01_b03_b04_mandatory_case_specification()
+        expected = [(f"{scenario}-{suffix}", scenario) for scenario, suffixes in self.MATRIX.items()
+                    for suffix in suffixes]
+        self.assertEqual([(x["case_id"], x["scenario"]) for x in specs], expected)
+        results = s.validate_b01_b03_b04_scenario_cases(list(reversed(list(self.cases.values()))))
+        self.assertEqual([x["case_id"] for x in results], list(self.cases))
+        self.assertEqual([x["evidence_class"] for x in results].count("SCHEMA_COMPATIBLE_SYNTHETIC"), 15)
+        self.assertEqual([x["evidence_class"] for x in results].count("PROFILE_GATED"), 1)
+        self.assertTrue(all(x["tier"] is None and x["disposition"] == "BLOCKED" and x["physical_status"] == "NOT_RUN"
+                            for x in results))
+        complete = list(self.cases.values())
+        for key in self.cases:
+            with self.subTest(missing=key), self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_INVENTORY"):
+                s.validate_b01_b03_b04_scenario_cases([c for c in complete if c["case_id"] != key])
+        for invalid in (complete + [complete[0]], complete[:-1] + [dict(complete[-1], case_id="B-OTHER")]):
+            with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_INVENTORY"):
+                s.validate_b01_b03_b04_scenario_cases(invalid)
+        substitute = dict(complete[1], case_id=complete[0]["case_id"])
+        with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+            s.validate_b01_b03_b04_scenario_cases([substitute] + complete[1:])
+        for change in (dict(scenario="B02"), dict(tier="T0"), dict(disposition="READY"), dict(physical_status="PASS"),
+                       dict(obligations=[]), dict(reason="APPROVED"), dict(blocked_by=[])):
+            with self.subTest(change=change), self.assertRaises(s.SafetyError):
+                s.validate_b01_b03_b04_scenario_case(dict(complete[0], **change))
+
+    def test_v2b2a_manager_nomination_and_distinct_identity_controls(self):
+        for namespace, suffix, nomination_slot, distinct in ((21, "ERP-ONLY", None, False),
+                (22, "HIDDEN-NOMINATION", 3, False), (23, "DISTINCT-NOMINATION", 13, True)):
+            with self.subTest(case=suffix):
+                f = self.cases["B01-" + suffix]["fixture"]
+                uid = lambda slot: self.uid(namespace, slot)
+                rows = self.image(f)
+                expected_roots = {("Resource", uid(1)), ("BusinessContact", uid(3)), ("Project", uid(5)), ("AppUser", uid(4))}
+                if distinct:
+                    expected_roots |= {("Resource", uid(11)), ("BusinessContact", uid(13)), ("AppUser", uid(14))}
+                self.assertEqual({(r["identity"]["model"], r["values"]["id"]) for r in rows if "id" in r["values"]}, expected_roots)
+                project = self.row(rows, "Project", {"id": uid(5)})["values"]
+                self.assertEqual(project["project_manager_external_id"], f"Q869-B{namespace:02d}-00-A")
+                for offset in (0, 10) if distinct else (0,):
+                    resource = self.row(rows, "Resource", {"id": uid(offset + 1)})["values"]
+                    contact = self.row(rows, "BusinessContact", {"id": uid(offset + 3)})["values"]
+                    user = self.row(rows, "AppUser", {"id": uid(offset + 4)})
+                    key = f"Q869-B{namespace:02d}-{offset:02d}-A"
+                    self.assertEqual((resource["external_id"], contact["external_system"], contact["external_entity"],
+                                      contact["external_id"], user["values"]["employee_external_id"], user["values"]["business_contact_id"]),
+                                     (key, "RESOURCEPLANNER", "EMPLOYEE", key, key, uid(offset + 3)))
+                    self.assertEqual(user["references"], [dict(column="business_contact_id", target_column="id", kind="PHYSICAL",
+                                                              identity=dict(model="BusinessContact", key={"id": uid(offset + 3)}))])
+                    self.assertNotEqual(resource["email"], contact["email"])
+                    self.assertEqual(user["values"]["roles_json"], "[]")
+                noms = [r for r in rows if r["identity"]["model"] == "ProjectCoManager"]
+                self.assertEqual(len(noms), int(nomination_slot is not None))
+                if nomination_slot is not None:
+                    nom, = noms
+                    self.assertEqual(nom["identity"]["key"], dict(project_id=uid(5), business_contact_id=uid(nomination_slot)))
+                    self.assertEqual(nom["values"]["created_by_user_id"], uid(4))
+                    self.assertEqual({(r["column"], r["identity"]["model"], r["identity"]["key"]["id"]) for r in nom["references"]},
+                        {("project_id", "Project", uid(5)), ("business_contact_id", "BusinessContact", uid(nomination_slot)),
+                         ("created_by_user_id", "AppUser", uid(4))})
+                if distinct:
+                    a, b = (self.row(rows, "BusinessContact", {"id": uid(n)})["values"] for n in (3, 13))
+                    self.assertEqual(a["display_name"], b["display_name"])
+                    self.assertNotEqual(a["external_id"], b["external_id"])
+                    self.assertNotEqual(a["email"], b["email"])
+                expected = f["reads"][0]["expected_obligations"]
+                self.assertEqual(expected["erp_principal"], dict(project_id=uid(5), employee_external_id=f"Q869-B{namespace:02d}-00-A"))
+                self.assertEqual(expected["nomination_contact_ids"], [] if nomination_slot is None else [uid(nomination_slot)])
+                self.assertEqual(expected["effective_manager_contact_id"], uid(3))
+                self.assertEqual(expected["effective_co_manager_contact_ids"], [uid(13)] if distinct else [])
+                expected_groups = [(uid(1), uid(3), ["MANAGER", "CO_MANAGER"] if namespace == 22 else ["MANAGER"])]
+                if distinct:
+                    expected_groups.append((uid(11), uid(13), ["CO_MANAGER"]))
+                self.assertEqual([(g["resource_id"], g["contact_id"], g["roles"]) for g in expected["manager_to_contributions"]], expected_groups)
+                self.assertTrue(all(g["channel"] == "TO" and g["address_source"] == "BUSINESS_CONTACT_EMAIL"
+                                    for g in expected["manager_to_contributions"]))
+                ops = ["ADD_ROOTS", "ADD_USERS"] + (["ADD_LINKS"] if noms else []) + ["READ_CURRENT"]
+                ops += (["REMOVE_LINKS"] if noms else []) + ["REMOVE_USERS", "REMOVE_ROOTS"]
+                self.assertEqual([e["operation"] for e in f["transitions"]], ops)
+
+    def test_v2b2a_global_population_two_independent_project_inputs_and_profile_gate(self):
+        f = self.cases["B03-GLOBAL-MIXED"]["fixture"]
+        uid = lambda n: self.uid(24, n)
+        rows = self.image(f)
+        self.assertEqual({r["identity"]["model"] for r in rows}, {"Resource", "Competency", "ResourceCompetency", "Project"})
+        self.assertEqual({r["values"]["id"] for r in rows if r["identity"]["model"] == "Project"}, {uid(5), uid(15)})
+        self.assertTrue(all(r["values"]["project_manager_external_id"] is None for r in rows if r["identity"]["model"] == "Project"))
+        resources = {r["values"]["id"]: r["values"] for r in rows if r["identity"]["model"] == "Resource"}
+        self.assertEqual({k: (v["active"], v["erp_active"]) for k, v in resources.items()},
+                         {uid(n): flags for n, flags in ((1, (True, True)), (11, (True, True)), (21, (False, True)),
+                             (31, (True, False)), (41, (True, True)), (51, (True, True)))})
+        bound, other = self.cid(24), self.cid(24, 91)
+        self.assertEqual({(r["values"]["resource_id"], r["values"]["competency_id"]) for r in rows
+                          if r["identity"]["model"] == "ResourceCompetency"},
+                         {(uid(n), bound) for n in (1, 11, 21, 31)} | {(uid(51), other)})
+        self.assertEqual([r["inputs"]["originating_project_ids"] for r in f["reads"]], [[uid(5)], [uid(15)]])
+        for read in f["reads"]:
+            self.assertEqual(read["inputs"]["synthetic_binding"], bound)
+            self.assertEqual(read["expected_obligations"], dict(eligible_resource_ids=[uid(1), uid(11)],
+                diagnostic=None, complete=True, address_authority="RESOURCE_EMAIL"))
+        self.assertEqual(self.image(f, 0), self.image(f, 1))
+        self.assertEqual([e["operation"] for e in f["transitions"]],
+                         ["ADD_ROOTS", "ADD_LINKS", "READ_CURRENT", "READ_CURRENT", "REMOVE_LINKS", "REMOVE_ROOTS"])
+        self.assertTrue(all(v["competencies"] is None for v in resources.values()))
+        for slot in (1, 11):
+            self.assertEqual(resources[uid(slot)]["email"], f"Q869-B24-{slot-1:02d}-A" + "@example.invalid")
+        gated = self.cases["B03-LEGACY-TEXT-ONLY"]
+        self.assertIsNone(gated["fixture"])
+        self.assertEqual(gated["evidence_class"], "PROFILE_GATED")
+        self.assertEqual(gated["gated_input"], dict(model="Resource", field="competencies",
+                                                    required_shape="BOUND_LABEL_TEXT_WITHOUT_CANONICAL_MEMBERSHIP"))
+        with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_VALUE"):
+            s.validate_model_profile("Resource", dict(resources[uid(41)], competencies="Q869-B24-bound"),
+                                     lambda *_: self.fail("unexpected reference lookup"), scenarios=("B03",))
+
+    def test_v2b2a_independent_binding_and_writer_paths(self):
+        # Fixed expected paths, not operation labels copied from the compiler.
+        # Each read's independently expected membership and diagnostic is checked
+        # against the actual state image and its independent declared obligations.
+        cases = ((26, "ACTIVE-BINDING", [[], [1]], [None, None], ["ADD_MEMBERSHIP"]),
+                 (27, "RENAME-BINDING", [[1], [1], [1]], [None]*3, ["RENAME_BOUND_COMPETENCY", "REUSE_OLD_LABEL"]),
+                 (28, "EMPTY-POPULATION", [[1], []], [None, None], ["REMOVE_MEMBERSHIP"]),
+                 (29, "INACTIVE-BINDING", [[1], []], [None, "INACTIVE"], ["DEACTIVATE_BINDING"]),
+                 (36, "ACTIVITY-TRANSITIONS", [[1, 11], [11], []], [None]*3,
+                  ["DEACTIVATE_LOCAL_RESOURCE", "DEACTIVATE_ERP_RESOURCE"]))
+        stamp, updated = "2030-01-01T00:00:00Z", "2030-01-02T00:00:00Z"
+        for ns, suffix, expected_slots, diagnostics, ops in cases:
+            with self.subTest(case=suffix):
+                f = self.cases["B04-" + suffix]["fixture"]
+                uid = lambda n: self.uid(ns, n)
+                binding = self.cid(ns)
+                other = self.cid(ns, 91)
+                expected_ops = ["ADD_ROOTS", "ADD_LINKS", "READ_CURRENT"]
+                for op in ops:
+                    expected_ops.extend((op, "READ_CURRENT"))
+                expected_ops.extend(("REMOVE_LINKS", "REMOVE_ROOTS"))
+                self.assertEqual([e["operation"] for e in f["transitions"]], expected_ops)
+                for n, (slots, diag) in enumerate(zip(expected_slots, diagnostics)):
+                    read = f["reads"][n]
+                    self.assertEqual(read["inputs"]["synthetic_binding"], binding)
+                    self.assertEqual(read["expected_obligations"], dict(eligible_resource_ids=[uid(slot) for slot in slots],
+                        diagnostic=None if diag is None else "SUPERINTENDENT_BINDING_" + diag,
+                        complete=diag is None, address_authority="RESOURCE_EMAIL"))
+                    rows = self.image(f, n)
+                    bound = self.row(rows, "Competency", {"id": binding})["values"]
+                    decoy = self.row(rows, "Competency", {"id": other})["values"]
+                    label = f"Q869-B{ns:02d}-bound"
+                    self.assertEqual(bound["name"], label + "-renamed" if ns == 27 and n else label)
+                    self.assertEqual(decoy["name"], label if ns == 27 and n == 2 else label + "-other")
+                    self.assertEqual(bound["active"], not (ns == 29 and n == 1))
+                    pairs = {(r["values"]["resource_id"], r["values"]["competency_id"]) for r in rows
+                             if r["identity"]["model"] == "ResourceCompetency"}
+                    required = {(uid(11), binding if ns == 36 else other)}
+                    if not (ns == 26 and n == 0 or ns == 28 and n == 1):
+                        required.add((uid(1), binding))
+                    self.assertEqual(pairs, required)
+                    first, second = (self.row(rows, "Resource", {"id": uid(slot)})["values"] for slot in (1, 11))
+                    self.assertEqual((first["active"], first["erp_active"], second["active"], second["erp_active"]),
+                                     (not (ns == 36 and n >= 1), True, True, not (ns == 36 and n == 2)))
+                writers = [e for e in f["transitions"] if e["writer"] is not None]
+                self.assertEqual(len(writers), len(ops))
+                for n, edge in enumerate(writers):
+                    op = ops[n]
+                    if op in ("ADD_MEMBERSHIP", "REMOVE_MEMBERSHIP"):
+                        key = dict(resource_id=uid(1), competency_id=binding)
+                        add = op == "ADD_MEMBERSHIP"
+                        expected = dict(identity=dict(model="ResourceCompetency", key=key), kind=op,
+                                        fields={k: dict(before=None if add else v, after=v if add else None) for k, v in key.items()})
+                    else:
+                        model, key, field, before, after = {
+                            "RENAME_BOUND_COMPETENCY": ("Competency", binding, "name", label, label + "-renamed"),
+                            "REUSE_OLD_LABEL": ("Competency", other, "name", label + "-other", label),
+                            "DEACTIVATE_BINDING": ("Competency", binding, "active", True, False),
+                            "DEACTIVATE_LOCAL_RESOURCE": ("Resource", uid(1), "active", True, False),
+                            "DEACTIVATE_ERP_RESOURCE": ("Resource", uid(11), "erp_active", True, False),
+                        }[op]
+                        expected = dict(identity=dict(model=model, key={"id": key}), kind="MODIFY_ROW",
+                                        fields={field: dict(before=before, after=after), "updated_at": dict(before=stamp, after=updated)})
+                    self.assertEqual(edge["writer"], expected)
+                    change, = edge["changes"]
+                    self.assertEqual({k: change[k] for k in expected}, expected)
+        for ns, suffix, configured, diag in (
+            (30, "MISSING-BINDING", None, "MISSING"), (31, "BLANK-BINDING", "  ", "MISSING"),
+            (32, "UNKNOWN-BINDING", self.uid(32, 99), "INVALID"),
+            (33, "INEXACT-BINDING", self.cid(33).upper(), "INVALID"),
+            (34, "PADDED-BINDING", self.cid(34) + " ", "INVALID"),
+            (35, "OVERLONG-BINDING", self.cid(35) + "x", "INVALID")):
+            with self.subTest(case=suffix):
+                f = self.cases["B04-" + suffix]["fixture"]
+                self.assertEqual([e["operation"] for e in f["transitions"]],
+                                 ["ADD_ROOTS", "ADD_LINKS", "READ_CURRENT", "REMOVE_LINKS", "REMOVE_ROOTS"])
+                read, = f["reads"]
+                self.assertEqual(read["inputs"]["synthetic_binding"], configured)
+                self.assertEqual(read["expected_obligations"], dict(eligible_resource_ids=[], diagnostic="SUPERINTENDENT_BINDING_" + diag,
+                                                                    complete=False, address_authority="RESOURCE_EMAIL"))
+                self.assertTrue(self.row(self.image(f), "Competency", {"id": self.cid(ns)})["values"]["active"])
+                self.row(self.image(f), "ResourceCompetency", dict(resource_id=self.uid(ns, 1), competency_id=self.cid(ns)))
+
+    def test_v2b2a_exact_digests_read_edges_and_owned_transitions(self):
+        for case in self.cases.values():
+            if case["fixture"] is None:
+                continue
+            f = case["fixture"]
+            states, transitions = f["states"], f["transitions"]
+            self.assertEqual(states[0]["rows"], [])
+            self.assertEqual(states[-1]["rows"], [])
+            for n, state in enumerate(states):
+                self.assertEqual(state["identity"], dict(case_id=case["case_id"], stage=state["identity"]["stage"], ordinal=n))
+                self.assertEqual(state["resource_multiplicity"], [])
+                self.assertEqual(state["state_digest"], s.digest({k: v for k, v in state.items() if k != "state_digest"}))
+                if state["rows"]:
+                    s.reconcile_managed_graph(state["rows"])
+                for row in state["rows"]:
+                    self.assertEqual(row["expected_row_digest"], s.managed_row_digest(row["identity"]["model"], row["values"]))
+            self.assertEqual([r["ordinal"] for r in f["reads"]], [n for n, state in enumerate(states) if state["identity"]["stage"] == "READ"])
+            for read in f["reads"]:
+                self.assertEqual(read["state_digest"], states[read["ordinal"]]["state_digest"])
+            for n, edge in enumerate(transitions):
+                old, new = states[n:n+2]
+                self.assertEqual((edge["before_digest"], edge["after_digest"]), (old["state_digest"], new["state_digest"]))
+                before = {s.row_key(r["identity"]): r for r in old["rows"]}
+                after = {s.row_key(r["identity"]): r for r in new["rows"]}
+                self.assertEqual({s.row_key(c["identity"]) for c in edge["changes"]},
+                                 {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)})
+                for change in edge["changes"]:
+                    k = s.row_key(change["identity"])
+                    self.assertEqual(change["before_digest"], before[k]["expected_row_digest"] if k in before else None)
+                    self.assertEqual(change["after_digest"], after[k]["expected_row_digest"] if k in after else None)
+                if new["identity"]["stage"] == "READ":
+                    self.assertEqual(old["rows"], new["rows"])
+                    self.assertEqual(edge["changes"], [])
+                    self.assertIsNone(edge["writer"])
+                elif new["identity"]["stage"] == "WRITER":
+                    self.assertEqual(len(edge["changes"]), 1)
+                else:
+                    self.assertTrue(all((c["before_digest"] is None) != (c["after_digest"] is None) for c in edge["changes"]))
+
+    def test_v2b2a_missing_participants_binding_and_path_tampering(self):
+        for key, model in (("B01-HIDDEN-NOMINATION", "ProjectCoManager"), ("B01-DISTINCT-NOMINATION", "BusinessContact"),
+                           ("B03-GLOBAL-MIXED", "ResourceCompetency"), ("B04-RENAME-BINDING", "Competency")):
+            bad = self.candidate(key)
+            rows = self.image(bad["fixture"])
+            rows.remove(next(r for r in rows if r["identity"]["model"] == model))
+            with self.subTest(key=key), self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+                s.validate_b01_b03_b04_scenario_case(bad)
+        for mutate in (
+            lambda f: f["reads"][1]["inputs"].update(synthetic_binding=self.cid(27, 91)),
+            lambda f: f["reads"][1]["expected_obligations"].update(eligible_resource_ids=[]),
+            lambda f: f["transitions"].pop(3),
+            lambda f: f["transitions"].reverse(),
+            lambda f: f["transitions"][3].update(operation="READ_CURRENT"),
+            lambda f: f["transitions"][3]["writer"]["fields"].update(active=dict(before=True, after=False)),
+            lambda f: f["transitions"][3]["writer"]["fields"]["name"].update(before="Q869-wrong"),
+            lambda f: f["states"][3].update(state_digest="0"*64),
+            lambda f: f["states"][3].update(resource_multiplicity=[{}]),
+            lambda f: f["states"][3]["rows"][0].update(expected_row_digest="0"*64),
+        ):
+            bad = self.candidate("B04-RENAME-BINDING")
+            mutate(bad["fixture"])
+            with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+                s.validate_b01_b03_b04_scenario_case(bad)
+        bad = self.candidate("B04-INACTIVE-BINDING")
+        bad["fixture"]["reads"][-1]["expected_obligations"].update(diagnostic=None, complete=True)
+        with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+            s.validate_b01_b03_b04_scenario_case(bad)
+        bad = self.candidate("B01-HIDDEN-NOMINATION")
+        nom = next(r for r in self.image(bad["fixture"]) if r["identity"]["model"] == "ProjectCoManager")
+        nom["values"]["created_by_user_id"] = self.uid(22, 99)
+        nom["expected_row_digest"] = s.managed_row_digest("ProjectCoManager", nom["values"])
+        with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
+            s.reconcile_managed_graph(self.image(bad["fixture"]))
+        with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+            s.validate_b01_b03_b04_scenario_case(bad)
+        bad = self.candidate("B03-GLOBAL-MIXED")
+        res = next(r for r in self.image(bad["fixture"]) if r["identity"]["model"] == "Resource")
+        res["alternate_keys"] = []
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+            s.reconcile_managed_graph(self.image(bad["fixture"]))
+        with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+            s.validate_b01_b03_b04_scenario_case(bad)
+
+    def test_v2b2a_self_consistent_wrong_writer_is_not_independent_authority(self):
+        # Build a separate structurally valid state path with the same intended
+        # rename, but an additional forbidden change to the bound active flag.
+        # Rebind all row and state digests and derive internally consistent edges.
+        good = self.cases["B04-RENAME-BINDING"]
+        wrong = copy.deepcopy(good)
+        f = wrong["fixture"]
+        binding = self.cid(27)
+        states = f["states"]
+        for state in states[4:-1]:
+            row = next(r for r in state["rows"] if r["identity"] == dict(model="Competency", key={"id": binding}))
+            row["values"]["active"] = False
+            row["expected_row_digest"] = s.managed_row_digest("Competency", row["values"])
+            s.reconcile_managed_graph(state["rows"])
+            state["state_digest"] = s.digest({k: v for k, v in state.items() if k != "state_digest"})
+        for n, edge in enumerate(f["transitions"]):
+            old, new = states[n:n+2]
+            edge.update(before_digest=old["state_digest"], after_digest=new["state_digest"])
+            for change in edge["changes"]:
+                for label, state in (("before_digest", old), ("after_digest", new)):
+                    row = next((r for r in state["rows"] if r["identity"] == change["identity"]), None)
+                    change[label] = None if row is None else row["expected_row_digest"]
+                if change["identity"] == dict(model="Competency", key={"id": binding}):
+                    if edge["operation"] == "RENAME_BOUND_COMPETENCY":
+                        change["fields"]["active"] = dict(before=True, after=False)
+                        edge["writer"]["fields"]["active"] = dict(before=True, after=False)
+                    elif edge["operation"] == "REMOVE_ROOTS":
+                        change["fields"]["active"] = dict(before=False, after=None)
+        for read in f["reads"]:
+            read["state_digest"] = states[read["ordinal"]]["state_digest"]
+            if read["ordinal"] >= 4:
+                read["expected_obligations"].update(eligible_resource_ids=[], complete=False, diagnostic="SUPERINTENDENT_BINDING_INACTIVE")
+        with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+            s.validate_b01_b03_b04_scenario_case(wrong)
+        self.assertEqual(s.validate_b01_b03_b04_scenario_case(good)["disposition"], "BLOCKED")
+
+    def test_v2b2a_accepted_compiled_records_byte_exact(self):
+        # The exact parent module is a trusted, fixed Git blob. The additive
+        # boundary permits offline replay even in CI's shallow checkout.
+        import hashlib
+        source = Path(s.__file__).read_text(encoding="utf-8").encode("utf-8")
+        marker = b"# C1b.2a-V2b.2a: standalone manager/population/binding specifications."
+        parent, found, _ = source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(parent)).encode() + b"\0" + parent).hexdigest(),
+                         "ced136c3d051d37bc5da3abc6b0bbb621a2240ba")
+        # Only the hash-verified local repository source is executed, never a
+        # candidate document or external source. No I/O or operational call.
+        namespace = {"__name__": "q869_v2b2a_parent", "__file__": s.__file__}
+        exec(compile(parent, "q869_v2b2a_parent", "exec"), namespace)
+        c08_keys = ("C08-B0899", "C08-B0900", "C08-B0901", "C08-B1802", "C08-S-GLOBAL-EMPTY",
+                    "C08-S-MULTI-CLASS", "C08-S-OUT-OF-WEEK")
+        self.assertEqual(len(namespace["c08_mandatory_case_specification"]()), 7)
+        for key in c08_keys:
+            with self.subTest(case=key):
+                old = namespace["compile_c08_scenario_case"](key, "2030-01-07")
+                self.assertEqual(s.canonical(old), s.canonical(s.compile_c08_scenario_case(key, "2030-01-07")))
+        keys = [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row]
+        self.assertEqual(len(keys), 16)
+        self.assertEqual(len(namespace["b06_b11_mandatory_case_specification"]()), 16)
+        for key in keys:
+            with self.subTest(case=key):
+                self.assertEqual(s.canonical(namespace["compile_b06_b11_scenario_case"](key)),
+                                 s.canonical(s.compile_b06_b11_scenario_case(key)))
+
+
 if __name__ == "__main__":
     unittest.main()

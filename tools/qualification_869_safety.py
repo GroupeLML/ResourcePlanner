@@ -3184,3 +3184,321 @@ class SafetyController:
     def __init__(self, approval):
         _defer_authority(approval)
 
+# C1b.2a-V2b.2a: standalone manager/population/binding specifications.
+# These records cannot authorize an operational fixture or writer.
+_B_MPB_CASES = (
+    ("B01-ERP-ONLY", 21, "B01", "ERP_ONLY"),
+    ("B01-HIDDEN-NOMINATION", 22, "B01", "HIDDEN"),
+    ("B01-DISTINCT-NOMINATION", 23, "B01", "DISTINCT"),
+    ("B03-GLOBAL-MIXED", 24, "B03", "GLOBAL"),
+    ("B03-LEGACY-TEXT-ONLY", 25, "B03", "LEGACY_TEXT"),
+    ("B04-ACTIVE-BINDING", 26, "B04", "ACTIVE"),
+    ("B04-RENAME-BINDING", 27, "B04", "RENAME"),
+    ("B04-EMPTY-POPULATION", 28, "B04", "EMPTY"),
+    ("B04-INACTIVE-BINDING", 29, "B04", "INACTIVE"),
+    ("B04-MISSING-BINDING", 30, "B04", "MISSING"),
+    ("B04-BLANK-BINDING", 31, "B04", "BLANK"),
+    ("B04-UNKNOWN-BINDING", 32, "B04", "UNKNOWN"),
+    ("B04-INEXACT-BINDING", 33, "B04", "INEXACT"),
+    ("B04-PADDED-BINDING", 34, "B04", "PADDED"),
+    ("B04-OVERLONG-BINDING", 35, "B04", "OVERLONG"),
+    ("B04-ACTIVITY-TRANSITIONS", 36, "B04", "ACTIVITY"),
+)
+_B_MPB_MODELS = _B_IDENTITY_MODELS | {"ProjectCoManager"}
+_B_MPB_REASON = "B01_B03_B04_CASE_TO_TIER_AUTHORITY_UNSPECIFIED"
+_B_MPB_STAMP = "2030-01-01T00:00:00Z"
+_B_MPB_UPDATED = "2030-01-02T00:00:00Z"
+
+
+def b01_b03_b04_mandatory_case_specification():
+    result = []
+    for case, _, scenario, variant in _B_MPB_CASES:
+        blocked = ["CASE_TO_TIER_AUTHORITY", "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME"]
+        if scenario == "B01":
+            obligations = ["EXACT_ERP_PRINCIPAL", "EXACT_RAW_NOMINATION", "EFFECTIVE_PRESENTATION",
+                           "TO_IDENTITY_DEDUPLICATION", "CONTACT_ADDRESS_AUTHORITY"]
+            obligations.append({"ERP_ONLY": "EXPLICIT_EMPTY_NOMINATION", "HIDDEN": "RETAIN_HIDDEN_ROLE",
+                                "DISTINCT": "NO_NAME_BASED_EQUIVALENCE"}[variant])
+            blocked.append("COMPLETE_ORIGINATING_PROJECTION_PROFILE_GATED")
+        else:
+            obligations = ["EXACT_STABLE_COMPETENCY_ID", "NO_LABEL_OR_LEGACY_TEXT_INFERENCE",
+                           "NO_BINDING_OR_MEMBERSHIP_REPAIR", "RESOURCE_EMAIL_AUTHORITY",
+                           "NO_LOGIN_OR_SECURITY_ROLE_DEPENDENCY"]
+            blocked.extend(("DEPLOYMENT_BINDING_UNVERIFIED", "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED"))
+            if scenario == "B03":
+                obligations.extend(("GLOBAL_MEMBERSHIP", "INDEPENDENT_ACTIVITY_FLAGS", "EXCLUDE_NONMEMBERS",
+                                    "SAME_POPULATION_ACROSS_PROJECTS"))
+            else:
+                obligations.extend(("PRECISE_BINDING_DIAGNOSTIC", "DISTINGUISH_VALID_EMPTY_FROM_INVALID"))
+                if variant == "RENAME":
+                    obligations.append("RETAIN_BOUND_ID_AFTER_RENAME")
+        gated = variant == "LEGACY_TEXT"
+        if gated:
+            blocked.append("RESOURCE_LEGACY_COMPETENCIES_FIELD_PROFILE_GATED")
+        result.append(dict(case_id=case, scenario=scenario, variant=variant,
+                           obligation_source="RUNBOOK_B01_B03_B04", obligations=obligations,
+                           evidence_class="PROFILE_GATED" if gated else "SCHEMA_COMPATIBLE_SYNTHETIC",
+                           tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+                           reason=_B_MPB_REASON, blocked_by=blocked))
+    return result
+
+
+def _bmp_row(model, values, references=()):
+    require(model in _B_MPB_MODELS and model in REVIEWED_PROFILES, "B_MPB_PROFILE_NOT_REVIEWED")
+    return dict(identity=derived_identity(model, values), values=values,
+                alternate_keys=derived_alternate_keys(model, values),
+                collision_keys=derived_collision_keys(model, values), references=list(references),
+                expected_row_digest=managed_row_digest(model, values))
+
+
+def _bmp_modified(row, **updates):
+    return _bmp_row(row["identity"]["model"], dict(row["values"], **updates), row["references"])
+
+
+def _bmp_delta(old, new):
+    row = old if old is not None else new
+    if old is None or new is None:
+        kind = ("ADD_" if old is None else "REMOVE_") + (
+            "MEMBERSHIP" if row["identity"]["model"] == "ResourceCompetency" else "ROW")
+    else:
+        kind = "MODIFY_ROW"
+    before, after = ({} if r is None else r["values"] for r in (old, new))
+    changes = {k: dict(before=before.get(k), after=after.get(k)) for k in sorted(before.keys() | after.keys())
+               if k not in before or k not in after or before[k] != after[k]}
+    return dict(identity=row["identity"], kind=kind, fields=changes,
+                before_digest=None if old is None else old["expected_row_digest"],
+                after_digest=None if new is None else new["expected_row_digest"])
+
+
+def _bmp_path(case_id, scenario, stages):
+    """Validate exact controlled stage images; writers are only data specifications."""
+    states, edges, reads = [], [], []
+    previous = {}
+    for ordinal, (stage, operation, rows, writer, read) in enumerate(stages):
+        graph, _, _ = reconcile_managed_graph(rows) if rows else ({}, (), {})
+        require(all(model in _B_MPB_MODELS for model, _, _ in graph.values()), "B_MPB_PROFILE_NOT_REVIEWED")
+
+        def lookup(model, value):
+            key = row_key(dict(model=model, key={MODELS[model][1][0]: value}))
+            require(key in graph, "UNOWNED_REFERENCE")
+            return graph[key][1]
+
+        for model, values, _ in graph.values():
+            validate_model_profile(model, values, lookup, scenarios=(scenario,))
+        images = {key: row for key, (_, _, row) in graph.items()}
+        state = dict(identity=dict(case_id=case_id, stage=stage, ordinal=ordinal),
+                     rows=[images[key] for key in sorted(images)], resource_multiplicity=[])
+        state["state_digest"] = digest(state)
+        if states:
+            changes = [_bmp_delta(previous.get(key), images.get(key))
+                       for key in sorted(previous.keys() | images.keys()) if previous.get(key) != images.get(key)]
+            if stage == "READ":
+                require(not changes and read is not None and writer is None, "B_MPB_READ_MUTATION")
+                reads.append(dict(state_digest=state["state_digest"], ordinal=ordinal, **read))
+            elif stage == "WRITER":
+                require(read is None and writer is not None and len(changes) == 1, "B_MPB_WRITER_SCOPE")
+                require({k: changes[0][k] for k in ("identity", "kind", "fields")} == writer,
+                        "B_MPB_WRITER_SCOPE")
+            else:
+                require(writer is None and read is None and bool(changes) and
+                        all(c["kind"].startswith("ADD_" if stage == "SETUP" else "REMOVE_") for c in changes),
+                        "B_MPB_SETUP_CLEANUP_SCOPE")
+            edges.append(dict(operation=operation, before_digest=states[-1]["state_digest"],
+                              after_digest=state["state_digest"], changes=changes, writer=writer))
+        states.append(state)
+        previous = images
+    return dict(states=states, transitions=edges, reads=reads)
+
+
+def compile_b01_b03_b04_scenario_case(case_id):
+    """Fixed standalone cases; no candidate input, evaluator or operational writer."""
+    specs = b01_b03_b04_mandatory_case_specification()
+    require(type(case_id) is str and case_id in {x["case_id"] for x in specs}, "B_MPB_CASE_IDENTITY")
+    spec = next(x for x in specs if x["case_id"] == case_id)
+    namespace = next(ns for key, ns, _, _ in _B_MPB_CASES if key == case_id)
+    scenario, variant = spec["scenario"], spec["variant"]
+    if variant == "LEGACY_TEXT":
+        # The reviewed Resource profile explicitly requires competencies=None.
+        # Do not fabricate a valid managed image or silently omit this control.
+        return dict(spec, fixture=None, gated_input=dict(model="Resource", field="competencies",
+            required_shape="BOUND_LABEL_TEXT_WITHOUT_CANONICAL_MEMBERSHIP"))
+
+    def uid(slot):
+        return _b_identity_uuid(namespace, slot)
+
+    def component(offset):
+        return _b_identity_component(namespace, offset, ambiguous=False, eligible=False)
+
+    def competency(slot, name):
+        # A hex letter permits a genuinely inexact case variant of the bound ID.
+        return _bmp_row("Competency", dict(id=f"8692a000-0000-4000-8000-{namespace:02d}{slot:010d}",
+            name=name, description=None, active=True, sort_order=0, resource_class_code=None,
+            resource_class_version=1, created_at=_B_MPB_STAMP, updated_at=_B_MPB_STAMP))
+
+    def member(resource, comp):
+        return _bmp_row("ResourceCompetency", dict(resource_id=resource["values"]["id"],
+            competency_id=comp["values"]["id"]), [_b_identity_reference("resource_id", resource),
+                _b_identity_reference("competency_id", comp)])
+
+    roots, users, links = [], [], []
+    stages = [("BASELINE", "NONE", [], None, None)]
+
+    def add_stage(stage, op, rows, writer=None, read=None):
+        stages.append((stage, op, list(rows), writer, read))
+
+    def setup():
+        add_stage("SETUP", "ADD_ROOTS", roots)
+        if users:
+            add_stage("SETUP", "ADD_USERS", roots + users)
+        if links:
+            add_stage("SETUP", "ADD_LINKS", roots + users + links)
+
+    def read(inputs, expected):
+        add_stage("READ", "READ_CURRENT", roots + users + links,
+                  read=dict(inputs=inputs, expected_obligations=expected))
+
+    def modify_root(row, operation, fields):
+        # Callers independently specify exact before/after values and fields.
+        require(all(row["values"][k] == v["before"] for k, v in fields.items()), "B_MPB_WRITER_BEFORE")
+        new = _bmp_modified(row, **{k: v["after"] for k, v in fields.items()})
+        roots[roots.index(row)] = new
+        add_stage("WRITER", operation, roots + users + links,
+                  dict(identity=row["identity"], kind="MODIFY_ROW", fields=fields))
+        return new
+
+    def change_member(row, add):
+        if add:
+            links.append(row)
+        else:
+            links.remove(row)
+        fields = {k: dict(before=None if add else v, after=v if add else None)
+                  for k, v in row["values"].items()}
+        add_stage("WRITER", "ADD_MEMBERSHIP" if add else "REMOVE_MEMBERSHIP", roots + users + links,
+                  dict(identity=row["identity"], kind="ADD_MEMBERSHIP" if add else "REMOVE_MEMBERSHIP", fields=fields))
+
+    if scenario == "B01":
+        pm = component(0)
+        roots.extend((pm["a"], pm["contact"], pm["project"]))
+        users.append(pm["user"])
+        nominated = []
+        effective = []
+        groups = [dict(resource_id=uid(1), contact_id=uid(3), roles=["MANAGER"], channel="TO",
+                       address_source="BUSINESS_CONTACT_EMAIL")]
+        if variant != "ERP_ONLY":
+            co = pm if variant == "HIDDEN" else component(10)
+            if variant == "DISTINCT":
+                # Same presentation names do not establish identity equivalence.
+                contact = _bmp_modified(co["contact"], display_name=pm["contact"]["values"]["display_name"])
+                user = _bmp_modified(co["user"], display_name=pm["user"]["values"]["display_name"])
+                roots.extend((co["a"], contact))
+                users.append(user)
+                effective.append(uid(13))
+                groups.append(dict(resource_id=uid(11), contact_id=uid(13), roles=["CO_MANAGER"],
+                                   channel="TO", address_source="BUSINESS_CONTACT_EMAIL"))
+            else:
+                contact = pm["contact"]
+                groups[0]["roles"].append("CO_MANAGER")
+            nominated.append(contact["values"]["id"])
+            links.append(_bmp_row("ProjectCoManager", dict(project_id=uid(5), business_contact_id=nominated[0],
+                created_at=_B_MPB_STAMP, created_by_user_id=uid(4)), [
+                    _b_identity_reference("project_id", pm["project"]),
+                    _b_identity_reference("business_contact_id", contact),
+                    _b_identity_reference("created_by_user_id", pm["user"])]))
+        setup()
+        read(dict(scope="MANAGER_NOMINATION_SLICE", originating_project_ids=[uid(5)]),
+             dict(erp_principal=dict(project_id=uid(5), employee_external_id=f"Q869-B{namespace:02d}-00-A"),
+                  nomination_contact_ids=nominated, effective_manager_contact_id=uid(3),
+                  effective_co_manager_contact_ids=effective, manager_to_contributions=groups))
+    else:
+        label = f"Q869-B{namespace:02d}-bound"
+        bound, other = competency(90, label), competency(91, label + "-other")
+        binding = bound["values"]["id"]
+        roots.extend((bound, other))
+        count = 6 if variant == "GLOBAL" else 2
+        resources = [component(10 * i)["a"] for i in range(count)]
+        if variant == "GLOBAL":
+            resources[2] = _bmp_modified(resources[2], active=False)
+            resources[3] = _bmp_modified(resources[3], erp_active=False)
+        roots.extend(resources)
+        if variant == "GLOBAL":
+            roots.extend(_bmp_modified(component(offset)["project"], project_manager_external_id=None)
+                         for offset in (0, 10))
+            links.extend(member(resources[i], bound) for i in (0, 1, 2, 3))
+            links.append(member(resources[5], other))
+        else:
+            if variant != "ACTIVE":
+                links.append(member(resources[0], bound))
+            links.append(member(resources[1], bound if variant == "ACTIVITY" else other))
+        setup()
+
+        def population_read(configured, expected_ids, diagnostic=None, projects=()):
+            read(dict(scope="GLOBAL_POPULATION_SLICE", originating_project_ids=list(projects),
+                      synthetic_binding=configured), dict(eligible_resource_ids=expected_ids,
+                      diagnostic=diagnostic, complete=diagnostic is None, address_authority="RESOURCE_EMAIL"))
+
+        if variant == "GLOBAL":
+            for project in (uid(5), uid(15)):
+                population_read(binding, [uid(1), uid(11)], projects=(project,))
+        elif variant in ("MISSING", "BLANK", "UNKNOWN", "INEXACT", "PADDED", "OVERLONG"):
+            configured = {"MISSING": None, "BLANK": "  ", "UNKNOWN": uid(99), "INEXACT": binding.upper(),
+                          "PADDED": binding + " ", "OVERLONG": binding + "x"}[variant]
+            diagnostic = "MISSING" if variant in ("MISSING", "BLANK") else "INVALID"
+            population_read(configured, [], "SUPERINTENDENT_BINDING_" + diagnostic)
+        else:
+            eligible = [] if variant == "ACTIVE" else [uid(1), uid(11)] if variant == "ACTIVITY" else [uid(1)]
+            population_read(binding, eligible)
+            if variant == "ACTIVE":
+                change_member(member(resources[0], bound), True)
+                population_read(binding, [uid(1)])
+            elif variant == "EMPTY":
+                change_member(member(resources[0], bound), False)
+                population_read(binding, [])
+            elif variant == "RENAME":
+                modify_root(bound, "RENAME_BOUND_COMPETENCY", dict(name=dict(before=label, after=label + "-renamed"),
+                            updated_at=dict(before=_B_MPB_STAMP, after=_B_MPB_UPDATED)))
+                population_read(binding, [uid(1)])
+                modify_root(other, "REUSE_OLD_LABEL", dict(name=dict(before=label + "-other", after=label),
+                            updated_at=dict(before=_B_MPB_STAMP, after=_B_MPB_UPDATED)))
+                population_read(binding, [uid(1)])
+            elif variant == "INACTIVE":
+                modify_root(bound, "DEACTIVATE_BINDING", dict(active=dict(before=True, after=False),
+                            updated_at=dict(before=_B_MPB_STAMP, after=_B_MPB_UPDATED)))
+                population_read(binding, [], "SUPERINTENDENT_BINDING_INACTIVE")
+            elif variant == "ACTIVITY":
+                modify_root(resources[0], "DEACTIVATE_LOCAL_RESOURCE", dict(active=dict(before=True, after=False),
+                            updated_at=dict(before=_B_MPB_STAMP, after=_B_MPB_UPDATED)))
+                population_read(binding, [uid(11)])
+                modify_root(resources[1], "DEACTIVATE_ERP_RESOURCE", dict(erp_active=dict(before=True, after=False),
+                            updated_at=dict(before=_B_MPB_STAMP, after=_B_MPB_UPDATED)))
+                population_read(binding, [])
+    if links:
+        add_stage("CLEANUP", "REMOVE_LINKS", roots + users)
+    if users:
+        add_stage("CLEANUP", "REMOVE_USERS", roots)
+    add_stage("CLEANUP", "REMOVE_ROOTS", [])
+    return json.loads(canonical(dict(spec, fixture=_bmp_path(case_id, scenario, stages), gated_input=None)))
+
+
+def validate_b01_b03_b04_scenario_case(candidate):
+    fields(candidate, "case_id scenario variant obligation_source obligations evidence_class tier disposition "
+                      "physical_status reason blocked_by fixture gated_input")
+    require(candidate["tier"] is None, "B_MPB_TIER_UNAUTHORIZED")
+    require(candidate["disposition"] == "BLOCKED" and candidate["physical_status"] == "NOT_RUN",
+            "B_MPB_CASE_NOT_AUTHORIZED")
+    expected = compile_b01_b03_b04_scenario_case(candidate["case_id"])
+    for key in expected:
+        require(canonical(candidate[key]) == canonical(expected[key]), "B_MPB_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status", "reason")}
+
+
+def validate_b01_b03_b04_scenario_cases(candidates):
+    require(type(candidates) is list, "B_MPB_CASE_INVENTORY")
+    mandatory = [spec["case_id"] for spec in b01_b03_b04_mandatory_case_specification()]
+    seen = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B_MPB_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in mandatory and key not in seen, "B_MPB_CASE_INVENTORY")
+        seen[key] = candidate
+    require(set(seen) == set(mandatory), "B_MPB_CASE_INVENTORY")
+    return [validate_b01_b03_b04_scenario_case(seen[key]) for key in mandatory]
