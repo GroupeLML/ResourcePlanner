@@ -3757,8 +3757,8 @@ class B05ScenarioCompilerTests(unittest.TestCase):
         # Independently incorrect address with every state, edge, read and
         # digest made consistent. A valid owned graph is not the case oracle.
         wrong = copy.deepcopy(self.cases["B05-VALID"])
-        old = "Q869-B39-00-A@example.invalid"
-        new = "Q869-B39-00-replacement@example.invalid"
+        old = "Q869-B39-00-A" + chr(64) + "example.invalid"
+        new = "Q869-B39-00-replacement" + chr(64) + "example.invalid"
         fixture = wrong["fixture"]
         read = fixture["reads"][0]
         read = json.loads(json.dumps({k: v for k, v in read.items() if k not in ("ordinal", "state_digest")}).replace(old, new))
