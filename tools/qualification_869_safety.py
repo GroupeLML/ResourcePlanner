@@ -214,14 +214,34 @@ def validate_scope(a, grants):
     require(pairs == grants, "MISSING_SCOPE_EXPECTATION")
 
 
+OWNERSHIP_CONTRACT = "Q869_PHYSICAL_OWNERSHIP_1"
+_AMENDED_FIELDS = frozenset({"availability_impact", "scenario_requirements"})
+
+
+def _require_ownership_revision(document):
+    require(type(document) is dict and type(document.get("schema_version")) is int and
+            document["schema_version"] == 3, "VERSION")
+    require(document.get("ownership_contract") == OWNERSHIP_CONTRACT,
+            "OWNERSHIP_CONTRACT_REQUIRED")
+
+
 def _reject_pending_impact_document(document):
-    # C1b.2a is unpublished and does not amend any operational entry point.
-    # Never strip the new scope to let it traverse the old authority envelope.
-    require(type(document) is not dict or not ({"availability_impact", "scenario_requirements"} & document.keys()),
-            "C1B2_AUTHORITY_DEFERRED")
+    """Private offline shared-field checks, never an authority entry point."""
+    _require_ownership_revision(document)
+    require(not (_AMENDED_FIELDS & document.keys()), "C1B2_AUTHORITY_DEFERRED")
 
 
-def scope_expectation(a, scenario, tier):
+def _defer_authority(document):
+    """No amended operational authority exists yet, even for a complete plan.
+
+    The only public successful amended binding is the BLOCKED offline
+    availability manifest check. Stripping fields cannot restore old authority.
+    """
+    _require_ownership_revision(document)
+    raise SafetyError("C1B2_AUTHORITY_DEFERRED")
+
+
+def _offline_scope_expectation(a, scenario, tier):
     _reject_pending_impact_document(a)
     for item in a["scope"]["expectations"]:
         if (item["scenario"], item["tier"]) == (scenario, tier):
@@ -262,7 +282,7 @@ def validate_progression(a, grants):
         require(p["contention_ref"] is None, "INVALID_CONTENTION_PERMIT")
 
 
-def validate_probe_permit(a, grants):
+def _offline_validate_probe_permit(a, grants):
     _reject_pending_impact_document(a)
     permit = a["probe_permit"]
     required = {scenario for scenario, _ in grants if scenario in PROBE_SCENARIOS}
@@ -284,16 +304,16 @@ def validate_probe_permit(a, grants):
             "PROBE_WINDOW")
 
 
-def authorize_probe_window(a, now):
+def _offline_authorize_probe_window(a, now):
     _reject_pending_impact_document(a)
     require(type(a) is dict and type(a.get("schema_version")) is int and a["schema_version"] == 3, "VERSION")
     p = a["probe_permit"]
     require(p is not None and utc(p["start"]) <= now < utc(p["end"]), "PROBE_WINDOW_CLOSED")
 
 
-def validate_approval(a):
+def _offline_validate_approval(a):
     _reject_pending_impact_document(a)
-    fields(a, "schema_version source_head source_tree protected target routing prerequisites mode window recovery_until manifest_digest grants fixture_limits limits performance monitoring operator approval_ref it_approval_ref recovery_approval_ref capacity_tiers deadlock_approval environment scope progression shared_limits probe_permit")
+    fields(a, "schema_version ownership_contract source_head source_tree protected target routing prerequisites mode window recovery_until manifest_digest grants fixture_limits limits performance monitoring operator approval_ref it_approval_ref recovery_approval_ref capacity_tiers deadlock_approval environment scope progression shared_limits probe_permit")
     require(type(a["schema_version"]) is int and a["schema_version"] == 3, "VERSION")
     sha(a["source_head"], 40); sha(a["source_tree"], 40)
     require(a["protected"] == PROTECTED, "PROTECTED_SOURCE")
@@ -368,11 +388,11 @@ def validate_approval(a):
     validate_environment(a)
     validate_scope(a, grants)
     validate_progression(a, grants)
-    validate_probe_permit(a, grants)
+    _offline_validate_probe_permit(a, grants)
     return json.loads(canonical(a))
 
 
-def authorize_window(a, now, *, recovery=False):
+def _offline_authorize_window(a, now, *, recovery=False):
     _reject_pending_impact_document(a)
     require(type(a) is dict and type(a.get("schema_version")) is int and a["schema_version"] == 3, "VERSION")
     require(now.tzinfo is not None, "INVALID_TIME")
@@ -442,9 +462,10 @@ def observe_source(root):
     return dict(head=head, tree=tree, clean=clean, protected=protected)
 
 
-def validate_preflight(a, observed):
-    a = validate_approval(a)
-    fields(observed, "schema_version approval_digest target version edition compatibility collation snapshot rcsi recovery alembic_revision python sqlalchemy pyodbc alembic driver constraints_verified permissions_verified reservation_verified monitoring_verified no_consumers environment scope active_probe_count probe_constraints_verified probe_triggers_verified probe_workflow_excluded monitoring_connection_count")
+def _offline_validate_preflight(a, observed):
+    a = _offline_validate_approval(a)
+    _require_ownership_revision(observed)
+    fields(observed, "schema_version ownership_contract approval_digest target version edition compatibility collation snapshot rcsi recovery alembic_revision python sqlalchemy pyodbc alembic driver constraints_verified permissions_verified reservation_verified monitoring_verified no_consumers environment scope active_probe_count probe_constraints_verified probe_triggers_verified probe_workflow_excluded monitoring_connection_count")
     require(type(observed["schema_version"]) is int and observed["schema_version"] == 3 and
             observed["approval_digest"] == digest(a), "PREFLIGHT_BINDING")
     validate_target(observed["target"])
@@ -484,16 +505,16 @@ def validate_preflight(a, observed):
 MODELS = {
     "BusinessContact": ("business_contacts", ("id",), (("external_system", "external_entity", "external_id"),)),
     "AppUser": ("app_users", ("id",), (("issuer", "subject"), ("business_contact_id",), ("employee_external_id",), ("erp_user_id",))),
-    "Resource": ("resources", ("id",), ()),
+    "Resource": ("resources", ("id",), (("external_id",),)),
     "Project": ("projects", ("id",), (("number",),)),
     "ProjectCoManager": ("project_co_managers", ("project_id", "business_contact_id"), ()),
     "ResourceClassConfig": ("resource_class_configs", ("code",), ()),
     "Competency": ("competencies", ("id",), (("name",),)),
     "ResourceCompetency": ("resource_competencies", ("resource_id", "competency_id"), ()),
     "TaskCatalogEntry": ("task_catalog_items", ("id",), (("project_number", "task_code"), ("erp_task_id",))),
-    "WorkforceRequest": ("workforce_requests", ("id",), ()),
+    "WorkforceRequest": ("workforce_requests", ("id",), (("legacy_demand_number",),)),
     "RequestLine": ("request_lines", ("id",), ()),
-    "ResourceRequirement": ("resource_requirements", ("id",), ()),
+    "ResourceRequirement": ("resource_requirements", ("id",), (("legacy_segment_id",),)),
     "Shift": ("shifts", ("id",), ()),
     "ResourceAvailabilityRule": ("resource_availability_rules", ("id",), ()),
     "AvailabilityRuleResourceClass": ("availability_rule_resource_classes", ("availability_rule_id", "resource_class_code"), ()),
@@ -1061,11 +1082,17 @@ FILTERED_UNIQUE = {
                 ("business_contact_id",): "business_contact_id IS NOT NULL",
                 ("employee_external_id",): "employee_external_id IS NOT NULL",
                 ("erp_user_id",): "erp_user_id IS NOT NULL"},
+    "Resource": {("external_id",): "external_id IS NOT NULL"},
     "TaskCatalogEntry": {("erp_task_id",): "erp_task_id IS NOT NULL"},
     "AssetRequirement": {("workforce_request_id", "approved_entry_key", "slot_index"): "origin = 'REQUEST'",
                          ("shift_id",): "origin = 'SHIFT_AD_HOC'"},
 }
-CONSERVATIVE_COLLISION = {"Resource": (("external_id",),)}
+CONSERVATIVE_COLLISION = {}  # No nonunique Resource ownership exception.
+# SQL Server unique indexes include one table-wide null slot for these keys.
+UNFILTERED_NULL_UNIQUE = {
+    "WorkforceRequest": ("legacy_demand_number",),
+    "ResourceRequirement": ("legacy_segment_id",),
+}
 
 # Exact repository incoming FK inventory for the four catalogue profiles.
 # These are physical preflight/cleanup obligations, not a deletion allowlist.
@@ -1189,7 +1216,7 @@ def derived_alternate_keys(model, values):
     """Applicable physical unique keys only; never a proof of SQL collation."""
     keys = []
     for columns in MODELS[model][2]:
-        if model == "BusinessContact" and values["external_id"] is None:
+        if model in {"BusinessContact", "Resource"} and values["external_id"] is None:
             continue
         if model == "AppUser" and any(values[col] is None for col in columns):
             continue
@@ -1199,7 +1226,8 @@ def derived_alternate_keys(model, values):
             if (columns == ("shift_id",) and values["origin"] != "SHIFT_AD_HOC" or
                     columns != ("shift_id",) and values["origin"] != "REQUEST"):
                 continue
-        require(all(values[col] is not None for col in columns), "MISSING_ALTERNATE_KEY")
+        if columns != UNFILTERED_NULL_UNIQUE.get(model):
+            require(all(values[col] is not None for col in columns), "MISSING_ALTERNATE_KEY")
         keys.append({col: values[col] for col in columns})
     return keys
 
@@ -1226,7 +1254,7 @@ def reconcile_managed_graph(rows):
     require(type(rows) is list and bool(rows), "EMPTY_PLAN")
     by_key = {}
     uniques = set()
-    catalogue_uniques = set()
+    conservative_uniques = set()
     collision_groups = {}
     for row in rows:
         fields(row, "identity values alternate_keys collision_keys references expected_row_digest")
@@ -1242,15 +1270,19 @@ def reconcile_managed_graph(rows):
             signature = digest([model, alternate])
             require(signature not in uniques, "ALTERNATE_COLLISION")
             uniques.add(signature)
-            # These catalogue keys are bounded ASCII fixture tokens. SQL Server
-            # CI_AI can reject distinct exact spellings of the same key. Reject
-            # conservative in-plan case collisions without treating this as
-            # deployed-collation or nonfixture absence evidence. Resource
-            # multiplicity is a separate authority and is not affected.
-            if model in {"TaskCatalogEntry", "AssetType", "Asset"}:
-                conservative = digest([model, {col: val.casefold() for col, val in alternate.items()}])
-                require(conservative not in catalogue_uniques, "CATALOGUE_COLLATION_COLLISION")
-                catalogue_uniques.add(conservative)
+            # Conservative in-plan screening is a rejection safeguard only.
+            # Never equate Python comparison with deployed SQL collation.
+            # Keep model scope: equal employee IDs across tables can be valid links.
+            if model in {"TaskCatalogEntry", "AssetType", "Asset", "Resource",
+                         "WorkforceRequest", "ResourceRequirement"}:
+                conservative = digest([model, {
+                    col: val.casefold().rstrip(" ") if isinstance(val, str) else val
+                    for col, val in alternate.items()}])
+                code = ("CATALOGUE_COLLATION_COLLISION"
+                        if model in {"TaskCatalogEntry", "AssetType", "Asset"}
+                        else "PHYSICAL_KEY_COLLATION_COLLISION")
+                require(conservative not in conservative_uniques, code)
+                conservative_uniques.add(conservative)
         for collision in row["collision_keys"]:
             collision_groups.setdefault(digest([model, collision]), []).append(key)
         by_key[key] = (model, values, row)
@@ -1556,10 +1588,10 @@ def validate_model_profile(model, values, lookup, *, scenarios=(), week_start=No
     require(model in REVIEWED_PROFILES, "R1A_PROFILE_REVIEW_REQUIRED")
 
 
-def validate_ownership_structure(plan):
-    """Complete structural envelope independent of approval, for journal reuse."""
+def _offline_validate_ownership_structure(plan):
+    """Private offline structural envelope for historical safety regressions."""
     _reject_pending_impact_document(plan)
-    fields(plan, "schema_version run_id source_head source_tree target tier scenarios week_start rows resource_multiplicity probe")
+    fields(plan, "schema_version ownership_contract run_id source_head source_tree target tier scenarios week_start rows resource_multiplicity probe")
     require(type(plan["schema_version"]) is int and plan["schema_version"] == 3, "VERSION")
     uuid_text(plan["run_id"]); sha(plan["source_head"], 40); sha(plan["source_tree"], 40)
     validate_target(plan["target"])
@@ -1569,7 +1601,7 @@ def validate_ownership_structure(plan):
             len(set(plan["scenarios"])) == len(plan["scenarios"]), "PLAN_SCENARIOS")
     normalize_field("date", plan["week_start"])
     require(date.fromisoformat(plan["week_start"]).weekday() == 0, "INVALID_WEEK")
-    rows, ordered, collisions = reconcile_managed_graph(plan["rows"])
+    rows, ordered, _ = reconcile_managed_graph(plan["rows"])
 
     def lookup(model, identity):
         key = row_key(dict(model=model, key={MODELS[model][1][0]: identity}))
@@ -1580,18 +1612,9 @@ def validate_ownership_structure(plan):
         validate_model_profile(model, values, lookup, scenarios=plan["scenarios"],
                                week_start=plan["week_start"])
 
-    # A nonunique identity scope may contain deliberately ambiguous owned rows.
-    # The exact declared group is part of the v3 manifest digest, never a waiver
-    # of future independent physical collision observations.
-    expected = []
-    for group in collisions.values():
-        if len(group) > 1:
-            # One ambiguity scenario per plan: an unrelated grant in a
-            # multi-scenario manifest cannot authorize duplicate identities.
-            require(plan["scenarios"] in (["B06"], ["B11"]), "OWNED_MULTIPLICITY_NOT_AUTHORIZED")
-            expected.append(dict(external_id=rows[group[0]][1]["external_id"],
-                                 identities=[rows[k][2]["identity"] for k in sorted(group)]))
-    exact_views(plan["resource_multiplicity"], expected, "MULTIPLICITY_VIEW_MISMATCH")
+    # The retained field is a checked empty representation, never permission
+    # to own physically impossible duplicate external IDs.
+    exact_views(plan["resource_multiplicity"], [], "MULTIPLICITY_VIEW_MISMATCH")
     probes = [(values, row) for model, values, row in rows.values() if model == "CommunicationBatchRow"]
     scenarios = set(plan["scenarios"]) & PROBE_SCENARIOS
     if scenarios:
@@ -1612,16 +1635,16 @@ def validate_ownership_structure(plan):
     return rows, ordered
 
 
-def validate_plan(a, plan, *, bound=True):
-    a = validate_approval(a)
-    rows, _ = validate_ownership_structure(plan)
+def _offline_validate_plan(a, plan, *, bound=True):
+    a = _offline_validate_approval(a)
+    rows, _ = _offline_validate_ownership_structure(plan)
     require(plan["source_head"] == a["source_head"] and plan["source_tree"] == a["source_tree"] and
             plan["target"] == a["target"] and plan["week_start"] == a["scope"]["week_start"] and
             any(g["tier"] == plan["tier"] for g in a["grants"]), "PLAN_AUTHORITY")
     require(all(dict(scenario=x, tier=plan["tier"]) in a["grants"] for x in plan["scenarios"]),
             "PLAN_SCENARIOS")
     for scenario in plan["scenarios"]:
-        scope_expectation(a, scenario, plan["tier"])
+        _offline_scope_expectation(a, scenario, plan["tier"])
     counts = {}
     for model, _, _ in rows.values():
         counts[model] = counts.get(model, 0) + 1
@@ -1637,15 +1660,15 @@ def validate_plan(a, plan, *, bound=True):
     return set(rows)
 
 
-def authorize_mutation(a, plan, observation, preflight, env, now, *, recovery=False):
-    # Validation contract ONLY: no connection, SQL, mutation or capability token.
-    a = validate_approval(a); validate_configuration(env, a["target"], a["routing"]); verify_source(a, observation)
-    validate_preflight(a, preflight); authorize_window(a, now, recovery=recovery)
-    validate_plan(a, plan)
+def _offline_authorize_mutation(a, plan, observation, preflight, env, now, *, recovery=False):
+    # Private offline observation simulation ONLY; never mutation authority.
+    a = _offline_validate_approval(a); validate_configuration(env, a["target"], a["routing"]); verify_source(a, observation)
+    _offline_validate_preflight(a, preflight); _offline_authorize_window(a, now, recovery=recovery)
+    _offline_validate_plan(a, plan)
     if not recovery:
         require(preflight["active_probe_count"] == 0, "ACTIVE_PROBE_CONFLICT")
         if plan["probe"] is not None:
-            authorize_probe_window(a, now)
+            _offline_authorize_probe_window(a, now)
 
 
 STATES = {
@@ -1658,14 +1681,14 @@ STATES = {
 }
 
 
-def initial_journal(plan):
-    validate_ownership_structure(plan)
+def _offline_initial_journal(plan):
+    _offline_validate_ownership_structure(plan)
     return dict(schema_version=1, plan_digest=digest(plan), run_id=plan["run_id"], revision=0,
                 state="PLANNED", owned=[], pending=[], uncertain=False, history=[])
 
 
-def validate_journal(plan, journal):
-    rows, _ = validate_ownership_structure(plan)
+def _offline_validate_journal(plan, journal):
+    rows, _ = _offline_validate_ownership_structure(plan)
     fields(journal, "schema_version plan_digest run_id revision state owned pending uncertain history")
     require(type(journal["schema_version"]) is int and journal["schema_version"] == 1 and
             journal["plan_digest"] == digest(plan) and journal["run_id"] == plan["run_id"] and
@@ -1691,20 +1714,20 @@ def validate_journal(plan, journal):
     if journal["history"]:
         require(all(journal[name] == journal["history"][-1][name] for name in ("revision", "state", "owned", "pending", "uncertain")), "JOURNAL_HISTORY")
     else:
-        require(journal == initial_journal(plan), "JOURNAL_HISTORY")
+        require(journal == _offline_initial_journal(plan), "JOURNAL_HISTORY")
     require(journal["state"] != "VERIFIED_CLEAN" or not (journal["owned"] or journal["pending"] or journal["uncertain"]), "FALSE_CLEAN")
     return keys
 
 
-def transition(plan, journal, state, *, confirmed=(), pending=(), independent=False, uncertain=False, observations=None):
-    keys = validate_journal(plan, journal)
+def _offline_transition(plan, journal, state, *, confirmed=(), pending=(), independent=False, uncertain=False, observations=None):
+    keys = _offline_validate_journal(plan, journal)
     require(type(state) is str and state in STATES[journal["state"]], "ILLEGAL_TRANSITION")
     require(type(independent) is bool and type(uncertain) is bool, "INVALID_BOOLEAN")
     confirmed, pending = set(confirmed), set(pending)
     require(confirmed <= keys and pending <= keys, "UNOWNED_MUTATION")
     old_owned = set(journal["owned"])
     if state == "SETUP_PENDING":
-        require(not reconcile(plan, journal, observations), "PREEXISTING_ROW")
+        require(not _offline_reconcile(plan, journal, observations), "PREEXISTING_ROW")
         require(pending == keys and not confirmed and not uncertain, "SETUP_INTENT_REQUIRED")
     elif state == "COMMITTED":
         # Check independent physical outcome against the exact recorded setup intent.
@@ -1718,10 +1741,10 @@ def transition(plan, journal, state, *, confirmed=(), pending=(), independent=Fa
     elif state == "RUNNING":
         require(confirmed == old_owned == keys and not pending and not uncertain and not journal["uncertain"], "OWNERSHIP_NOT_CONFIRMED")
     elif state == "CLEANUP_PENDING":
-        require(reconcile(plan, journal, observations) == old_owned, "RECOVERY_UNCERTAIN")
+        require(_offline_reconcile(plan, journal, observations) == old_owned, "RECOVERY_UNCERTAIN")
         require(independent and not journal["uncertain"] and not uncertain and confirmed == old_owned and pending == old_owned, "RECOVERY_UNCERTAIN")
     elif state == "VERIFIED_CLEAN":
-        require(not reconcile(plan, journal, observations), "RESIDUAL_ROWS")
+        require(not _offline_reconcile(plan, journal, observations), "RESIDUAL_ROWS")
         require(independent and not confirmed and not pending and not uncertain and not journal["uncertain"], "FALSE_CLEAN")
     else:
         require(confirmed == old_owned and pending == set(journal["pending"]), "RECOVERY_LOST_INTENT")
@@ -1733,13 +1756,13 @@ def transition(plan, journal, state, *, confirmed=(), pending=(), independent=Fa
                 pending=event["pending"], uncertain=uncertain, history=journal["history"]+[event])
 
 
-def reconcile(plan, journal, observations):
+def _offline_reconcile(plan, journal, observations):
     """Return only proven owned row digests; never infer ownership from namespace.
 
     Unknown commit, partial cleanup, or missing physical evidence is terminal here.
     Q2b must establish actual durable independently verified transaction evidence.
     """
-    keys = validate_journal(plan, journal)
+    keys = _offline_validate_journal(plan, journal)
     require(not journal["uncertain"], "RECOVERY_UNCERTAIN")
     require(type(observations) is dict and set(observations) == keys, "MISSING_OWNERSHIP_EVIDENCE")
     owned = set(journal["owned"])
@@ -1758,10 +1781,10 @@ def reconcile(plan, journal, observations):
     return frozenset(deletable)
 
 
-def store_journal(path, plan, *, previous=None, state=None, **transition_evidence):
+def _offline_store_journal(path, plan, *, previous=None, state=None, **transition_evidence):
     """Single local writer; durable replace with stale-revision check. Never auto-break lock."""
-    record = initial_journal(plan) if previous is None else transition(plan, previous, state, **transition_evidence)
-    validate_journal(plan, record)
+    record = _offline_initial_journal(plan) if previous is None else _offline_transition(plan, previous, state, **transition_evidence)
+    _offline_validate_journal(plan, record)
     path = Path(path)
     lock = path.with_name(path.name + ".lock")
     temp = None
@@ -1772,9 +1795,9 @@ def store_journal(path, plan, *, previous=None, state=None, **transition_evidenc
     try:
         os.close(fd)
         if previous is None:
-            require(not path.exists() and record == initial_journal(plan), "JOURNAL_CONFLICT")
+            require(not path.exists() and record == _offline_initial_journal(plan), "JOURNAL_CONFLICT")
         else:
-            validate_journal(plan, previous)
+            _offline_validate_journal(plan, previous)
             require(read_json(path) == previous and record["revision"] == previous["revision"]+1 and
                     record["state"] in STATES[previous["state"]], "JOURNAL_CONFLICT")
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".q869-", delete=False) as stream:
@@ -1795,12 +1818,12 @@ def store_journal(path, plan, *, previous=None, state=None, **transition_evidenc
     return record
 
 
-def validate_restart(a, plan, journal, observed, now):
+def _offline_validate_restart(a, plan, journal, observed, now):
     """Offline restart gate only. No restart, connection or physical reconciliation."""
-    a = validate_approval(a)
-    authorize_window(a, now, recovery=True)
-    validate_plan(a, plan)
-    validate_journal(plan, journal)
+    a = _offline_validate_approval(a)
+    _offline_authorize_window(a, now, recovery=True)
+    _offline_validate_plan(a, plan)
+    _offline_validate_journal(plan, journal)
     require(journal["state"] == "VERIFIED_CLEAN" and not journal["uncertain"] and
             not journal["owned"] and not journal["pending"], "RESTART_NOT_CLEAN")
     fields(observed, "approval_digest plan_digest target run_id source independent_absence preserved_digest no_active_transactions no_active_probe reservation_held operator_checks_passed restart_ref")
@@ -1814,10 +1837,10 @@ def validate_restart(a, plan, journal, observed, now):
     token(observed["restart_ref"])
 
 
-class SafetyController:
-    """Thread-safe admission/stop bookkeeping; no driver cancellation implementation."""
+class _OfflineSafetyController:
+    """Private offline admission/stop simulation; no authority or driver operations."""
     def __init__(self, approval):
-        self.approval = validate_approval(approval)
+        self.approval = _offline_validate_approval(approval)
         self.lock = threading.RLock()
         self.cancel_requested = threading.Event()
         self.active = {}
@@ -1877,9 +1900,9 @@ class SafetyController:
                 return False
             lim = self.approval["limits"]
             try:
-                authorize_window(self.approval, now)
+                _offline_authorize_window(self.approval, now)
                 if any(pair[0] in PROBE_SCENARIOS for _, _, pair in self.active.values()):
-                    authorize_probe_window(self.approval, now)
+                    _offline_authorize_probe_window(self.approval, now)
             except SafetyError:
                 self.stop("WINDOW_CLOSED")
                 return False
@@ -1900,9 +1923,9 @@ class SafetyController:
             require(self.check_deadlines(now), "STOPPED")
             require(kind in ("reader", "mutation"), "INVALID_WORKLOAD_KIND")
             require(dict(scenario=scenario, tier=tier) in self.approval["grants"], "GRANT_REQUIRED")
-            expectation = scope_expectation(self.approval, scenario, tier)
+            expectation = _offline_scope_expectation(self.approval, scenario, tier)
             if scenario in PROBE_SCENARIOS:
-                authorize_probe_window(self.approval, now)
+                _offline_authorize_probe_window(self.approval, now)
             require(not self.active or all(pair == (scenario, tier) for _, _, pair in self.active.values()),
                     "MIXED_WORKLOAD")
             require(len(self.active) < expectation["max_active"], "CONCURRENCY_LIMIT")
@@ -2009,10 +2032,10 @@ def performance_evidence(rule, samples, *, environmental_abort=False):
                 observed_maximum_seconds=max(clean, default=None))
 
 
-def run_record(a, plan):
+def _offline_run_record(a, plan):
     """Only digests of private approval/target, never raw approval or URL."""
-    a = validate_approval(a)
-    validate_plan(a, plan, bound=a["manifest_digest"] is not None)
+    a = _offline_validate_approval(a)
+    _offline_validate_plan(a, plan, bound=a["manifest_digest"] is not None)
     return dict(schema_version=1, execution_mode="OFFLINE_ONLY", status="NOT RUN",
                 source_head=a["source_head"], source_tree=a["source_tree"],
                 run_id=plan["run_id"], approval_digest=digest(a), target_digest=digest(a["target"]),
@@ -2107,7 +2130,7 @@ def _impact_graph(state, week_start):
     require(type(state["rows"]) is list, "INVALID_IMPACT_ROWS")
     # An explicitly empty graph is meaningful for baseline/cleanup. Reuse the
     # unchanged nonempty managed-row graph validator for every populated state.
-    rows, _, collisions = reconcile_managed_graph(state["rows"]) if state["rows"] else ({}, (), {})
+    rows, _, _ = reconcile_managed_graph(state["rows"]) if state["rows"] else ({}, (), {})
     require(all(model in REVIEWED_PROFILES | {_IMPACT_RULE, _IMPACT_ASSOC}
                 for model, _, _ in rows.values()), "IMPACT_MODEL_NOT_REVIEWED")
 
@@ -2134,12 +2157,7 @@ def _impact_graph(state, week_start):
         supplied_groups.append(dict(rule=group["rule"], associations=_impact_sorted(group["associations"])))
     exact_views(supplied_groups, expected_groups, "IMPACT_ASSOCIATION_MISMATCH")
     multiplicity = []
-    for group in collisions.values():
-        if len(group) > 1:
-            require(identity["scenario"] in {"B06", "B11"}, "OWNED_MULTIPLICITY_NOT_AUTHORIZED")
-            multiplicity.append(dict(external_id=rows[group[0]][1]["external_id"],
-                                     identities=[rows[k][2]["identity"] for k in sorted(group)]))
-    exact_views(state["resource_multiplicity"], multiplicity, "MULTIPLICITY_VIEW_MISMATCH")
+    exact_views(state["resource_multiplicity"], [], "MULTIPLICITY_VIEW_MISMATCH")
     # Canonicalize only the lists that are existing set-valued checked views.
     normalized_rows = {}
     for key, (_, _, row) in rows.items():
@@ -2436,15 +2454,16 @@ def validate_availability_manifest_binding(approval, plan):
     No successful return supplies execution, reservation, recovery, probe or
     restart authority. The old authority entry points reject these documents.
     """
-    fields(plan, "schema_version run_id source_head source_tree target tier scenarios week_start rows resource_multiplicity probe availability_impact scenario_requirements")
+    fields(plan, "schema_version ownership_contract run_id source_head source_tree target tier scenarios week_start rows resource_multiplicity probe availability_impact scenario_requirements")
     require(type(plan["schema_version"]) is int and plan["schema_version"] == 3, "VERSION")
-    require(type(approval) is dict and {"availability_impact", "scenario_requirements"} <= approval.keys(),
-            "IMPACT_APPROVAL_REQUIRED")
+    _require_ownership_revision(plan)
+    _require_ownership_revision(approval)
+    require(_AMENDED_FIELDS <= approval.keys(), "IMPACT_APPROVAL_REQUIRED")
     # Check the unchanged approval fields internally. This is not conversion
     # or rebinding: the full amended document remains the only input to this
     # binding check, and its manifest digest is never recomputed or replaced.
-    old_fields = validate_approval({k: v for k, v in approval.items()
-                                    if k not in {"availability_impact", "scenario_requirements"}})
+    old_fields = _offline_validate_approval({k: v for k, v in approval.items()
+                                    if k not in _AMENDED_FIELDS})
     uuid_text(plan["run_id"]); sha(plan["source_head"], 40); sha(plan["source_tree"], 40)
     validate_target(plan["target"])
     require(type(plan["tier"]) is str and plan["tier"] in TIERS, "PLAN_AUTHORITY")
@@ -2473,7 +2492,7 @@ def validate_availability_manifest_binding(approval, plan):
              for state in impact["states"]}
     require(paths == planned, "IMPACT_SCENARIO_PATH_MISMATCH")
 
-    rows, _, collisions = reconcile_managed_graph(plan["rows"])
+    rows, _, _ = reconcile_managed_graph(plan["rows"])
     require(all(model in REVIEWED_PROFILES | {_IMPACT_RULE, _IMPACT_ASSOC} and
                 model != "CommunicationBatchRow" for model, _, _ in rows.values()),
             "IMPACT_MODEL_NOT_REVIEWED")
@@ -2482,13 +2501,7 @@ def validate_availability_manifest_binding(approval, plan):
         counts[model] = counts.get(model, 0) + 1
         require(counts[model] <= old_fields["fixture_limits"][plan["tier"]].get(model, 0),
                 "FIXTURE_LIMIT")
-    multiplicity = []
-    for group in collisions.values():
-        if len(group) > 1:
-            require(plan["scenarios"] in (["B06"], ["B11"]), "OWNED_MULTIPLICITY_NOT_AUTHORIZED")
-            multiplicity.append(dict(external_id=rows[group[0]][1]["external_id"],
-                                     identities=[rows[k][2]["identity"] for k in sorted(group)]))
-    exact_views(plan["resource_multiplicity"], multiplicity, "MULTIPLICITY_VIEW_MISMATCH")
+    exact_views(plan["resource_multiplicity"], [], "MULTIPLICITY_VIEW_MISMATCH")
 
     manifest_images = {
         key: canonical(dict(row, **{name: _impact_sorted(row[name])
@@ -2525,3 +2538,72 @@ def validate_availability_manifest_binding(approval, plan):
         # A graph alone cannot establish independently specified scenario
         # completeness or independent outcome/preservation expectations.
         require(item["status"] == "BLOCKED", "C1B2A_INDEPENDENT_EXPECTATIONS_DEFERRED")
+
+# Public authority gates remain fail-closed until amended integration is accepted.
+# Private _offline_* helpers exercise historical shared-field and journal mechanics
+# without providing an alternate public validation/authorization mode.
+
+def scope_expectation(a, scenario, tier):
+    _defer_authority(a)
+
+def validate_probe_permit(a, grants):
+    _defer_authority(a)
+
+def authorize_probe_window(a, now):
+    _defer_authority(a)
+
+def validate_approval(a):
+    _defer_authority(a)
+
+def authorize_window(a, now, *, recovery=False):
+    _defer_authority(a)
+
+def validate_preflight(a, observed):
+    _require_ownership_revision(a)
+    _require_ownership_revision(observed)
+    _defer_authority(a)
+
+def validate_ownership_structure(plan):
+    _defer_authority(plan)
+
+def validate_plan(a, plan, *, bound=True):
+    _require_ownership_revision(a)
+    _require_ownership_revision(plan)
+    _defer_authority(a)
+
+def authorize_mutation(a, plan, observation, preflight, env, now, *, recovery=False):
+    _require_ownership_revision(a)
+    _require_ownership_revision(plan)
+    _defer_authority(a)
+
+def initial_journal(plan):
+    _defer_authority(plan)
+
+def validate_journal(plan, journal):
+    _defer_authority(plan)
+
+def transition(plan, journal, state, *, confirmed=(), pending=(), independent=False, uncertain=False, observations=None):
+    _defer_authority(plan)
+
+def reconcile(plan, journal, observations):
+    _defer_authority(plan)
+
+def store_journal(path, plan, *, previous=None, state=None, **transition_evidence):
+    _defer_authority(plan)
+
+def validate_restart(a, plan, journal, observed, now):
+    _require_ownership_revision(a)
+    _require_ownership_revision(plan)
+    _defer_authority(a)
+
+def run_record(a, plan):
+    _require_ownership_revision(a)
+    _require_ownership_revision(plan)
+    _defer_authority(a)
+
+
+class SafetyController:
+    """Operational admission remains unavailable pending amended authority."""
+    def __init__(self, approval):
+        _defer_authority(approval)
+

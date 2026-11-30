@@ -28,7 +28,7 @@ def prior_review(ch):
 
 
 def approval():
-    return dict(schema_version=3, source_head="a"*40, source_tree="b"*40,
+    return dict(schema_version=3, ownership_contract=s.OWNERSHIP_CONTRACT, source_head="a"*40, source_tree="b"*40,
                 protected=dict(s.PROTECTED),
                 target=dict(server="fixture-host", database="q869_test", classification="DEDICATED_ISOLATED"),
                 routing=dict(host="fixture-host", port=None),
@@ -92,7 +92,7 @@ def project_values():
 
 
 def plan(a):
-    return dict(schema_version=3, run_id=RUN_ID, source_head=a["source_head"],
+    return dict(schema_version=3, ownership_contract=s.OWNERSHIP_CONTRACT, run_id=RUN_ID, source_head=a["source_head"],
                 source_tree=a["source_tree"], target=copy.deepcopy(a["target"]),
                 tier="T0", scenarios=["A06"], week_start=a["scope"]["week_start"],
                 rows=[managed_row("Project", project_values())], resource_multiplicity=[], probe=None)
@@ -155,7 +155,7 @@ def env():
 
 
 def preflight(a):
-    return dict(schema_version=3, approval_digest=s.digest(a), target=copy.deepcopy(a["target"]), version=a["prerequisites"]["version"],
+    return dict(schema_version=3, ownership_contract=s.OWNERSHIP_CONTRACT, approval_digest=s.digest(a), target=copy.deepcopy(a["target"]), version=a["prerequisites"]["version"],
                 edition="Standard", compatibility=140, collation="SQL_Latin1_General_CP1_CI_AI",
                 snapshot="ON", rcsi=False, recovery="FULL", alembic_revision="revision",
                 python="3.12.14", sqlalchemy="2.0.52", pyodbc="5.3.0", alembic="1.19.1",
@@ -387,13 +387,13 @@ class QualificationSafetyTests(unittest.TestCase):
                                        transaction_confirmed=True)}
 
     def committed(self):
-        j = s.initial_journal(self.p)
-        j = s.transition(self.p, j, "SETUP_PENDING", pending=[self.key], observations=self.absent)
-        return s.transition(self.p, j, "COMMITTED", confirmed=[self.key], independent=True,
+        j = s._offline_initial_journal(self.p)
+        j = s._offline_transition(self.p, j, "SETUP_PENDING", pending=[self.key], observations=self.absent)
+        return s._offline_transition(self.p, j, "COMMITTED", confirmed=[self.key], independent=True,
                             observations=self.present)
 
     def controller(self):
-        c = s.SafetyController(self.a)
+        c = s._OfflineSafetyController(self.a)
         self.assertTrue(c.sample(telemetry(), NOW))
         return c
 
@@ -430,7 +430,7 @@ class QualificationSafetyTests(unittest.TestCase):
         for change in (dict(schema_version=True), dict(extra=True), dict(operator=""),
                        dict(protected={}), dict(recovery_approval_ref=None)):
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(dict(self.a, **change))
+                s._offline_validate_approval(dict(self.a, **change))
         with tempfile.TemporaryDirectory() as root:
             f = Path(root)/"approval.json"
             f.write_text('{"schema_version":1,"schema_version":2}', encoding="utf-8")
@@ -438,17 +438,17 @@ class QualificationSafetyTests(unittest.TestCase):
                 s.read_json(f)
 
     def test_06_expired_workload_and_recovery(self):
-        a = s.validate_approval(self.a)
-        s.authorize_window(a, NOW)
+        a = s._offline_validate_approval(self.a)
+        s._offline_authorize_window(a, NOW)
         after = NOW + timedelta(minutes=36)
         with self.assertRaises(s.SafetyError):
-            s.authorize_window(a, after)
-        s.authorize_window(a, after, recovery=True)
+            s._offline_authorize_window(a, after)
+        s._offline_authorize_window(a, after, recovery=True)
         with self.assertRaises(s.SafetyError):
-            s.authorize_window(a, NOW+timedelta(minutes=46), recovery=True)
+            s._offline_authorize_window(a, NOW+timedelta(minutes=46), recovery=True)
         a["manifest_digest"] = None
         with self.assertRaises(s.SafetyError):
-            s.authorize_window(a, after, recovery=True)
+            s._offline_authorize_window(a, after, recovery=True)
 
     def test_07_prohibited_target(self):
         for name in ("rplanner", "RPLANNER_DEV", "master", "tempdb"):
@@ -458,45 +458,45 @@ class QualificationSafetyTests(unittest.TestCase):
             s.validate_target(dict(self.a["target"], classification="POPULATED_DEV"))
 
     def test_08_actual_identity_and_prerequisites(self):
-        s.validate_preflight(self.a, preflight(self.a))
+        s._offline_validate_preflight(self.a, preflight(self.a))
         for change in (dict(target=dict(self.a["target"], server="other")), dict(snapshot="OFF"),
                        dict(rcsi=True), dict(compatibility=150), dict(driver="other"),
                        dict(alembic_revision="other"), dict(pyodbc="5.2.0")):
             with self.assertRaises(s.SafetyError):
-                s.validate_preflight(self.a, dict(preflight(self.a), **change))
+                s._offline_validate_preflight(self.a, dict(preflight(self.a), **change))
         p = preflight(self.a)
         del p["constraints_verified"]
         with self.assertRaises(s.SafetyError):
-            s.validate_preflight(self.a, p)
+            s._offline_validate_preflight(self.a, p)
 
     def test_09_monitoring_and_reservation(self):
         for key in ("reserved", "monitoring_available", "recovery_authorized"):
             a = copy.deepcopy(self.a)
             a["monitoring"][key] = False
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(a)
+                s._offline_validate_approval(a)
         for key in ("monitoring_verified", "reservation_verified", "no_consumers", "permissions_verified"):
             with self.assertRaises(s.SafetyError):
-                s.validate_preflight(self.a, dict(preflight(self.a), **{key: False}))
+                s._offline_validate_preflight(self.a, dict(preflight(self.a), **{key: False}))
         # An empty entire database is no longer a prerequisite; the reserved
         # weekly scope must independently be clear.
         o = preflight(self.a)
         o["scope"]["week_clear"] = False
         with self.assertRaises(s.SafetyError):
-            s.validate_preflight(self.a, o)
+            s._offline_validate_preflight(self.a, o)
 
     def test_10_manifest_binding(self):
-        self.assertEqual(s.validate_plan(self.a, self.p), {self.key})
+        self.assertEqual(s._offline_validate_plan(self.a, self.p), {self.key})
         p = copy.deepcopy(self.p)
         p["rows"][0]["expected_row_digest"] = "d"*64
         # Contradictory row images fail even in an unbound rehearsal.
         for bound in (True, False):
             with self.assertRaisesRegex(s.SafetyError, "ROW_DIGEST_MISMATCH"):
-                s.validate_plan(self.a, p, bound=bound)
+                s._offline_validate_plan(self.a, p, bound=bound)
         p["rows"][0] = managed_row("Project", dict(project_values(), name="Q869-changed"))
         with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
-            s.validate_plan(self.a, p)
-        s.validate_plan(self.a, p, bound=False)
+            s._offline_validate_plan(self.a, p)
+        s._offline_validate_plan(self.a, p, bound=False)
 
     def test_11_model_key_and_fixture_limits(self):
         for identity in (dict(model="Anything", key=dict(id=ROW_ID)),
@@ -507,101 +507,101 @@ class QualificationSafetyTests(unittest.TestCase):
         a = copy.deepcopy(self.a)
         a["fixture_limits"]["T0"] = {"Resource": 1}
         with self.assertRaisesRegex(s.SafetyError, "FIXTURE_LIMIT"):
-            s.validate_plan(a, self.p, bound=False)
+            s._offline_validate_plan(a, self.p, bound=False)
 
     def test_12_relationships_and_alternate_keys(self):
         p = copy.deepcopy(self.p)
         p["rows"][0] = managed_row("Project", dict(project_values(), project_manager_contact_id=CONTACT_ID),
                                   [ref("project_manager_contact_id", managed_row("BusinessContact", contact_values()))])
         with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
-            s.validate_plan(self.a, p, bound=False)
+            s._offline_validate_plan(self.a, p, bound=False)
         p = copy.deepcopy(self.p)
         p["rows"][0]["alternate_keys"] = []
         with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
-            s.validate_plan(self.a, p, bound=False)
+            s._offline_validate_plan(self.a, p, bound=False)
 
     def test_13_collision_before_setup(self):
-        j = s.initial_journal(self.p)
+        j = s._offline_initial_journal(self.p)
         with self.assertRaises(s.SafetyError):
-            s.transition(self.p, j, "SETUP_PENDING", pending=[self.key], observations=self.present)
+            s._offline_transition(self.p, j, "SETUP_PENDING", pending=[self.key], observations=self.present)
         o = copy.deepcopy(self.absent)
         o[self.key]["alternate_collision"] = True
         with self.assertRaises(s.SafetyError):
-            s.reconcile(self.p, j, o)
+            s._offline_reconcile(self.p, j, o)
 
     def test_14_unconfirmed_ownership(self):
-        j = s.initial_journal(self.p)
-        j = s.transition(self.p, j, "SETUP_PENDING", pending=[self.key], observations=self.absent)
+        j = s._offline_initial_journal(self.p)
+        j = s._offline_transition(self.p, j, "SETUP_PENDING", pending=[self.key], observations=self.absent)
         for change in (dict(transaction_confirmed=False), dict(independent=False), dict(actual_digest="f"*64)):
             o = {self.key: dict(self.present[self.key], **change)}
             with self.assertRaises(s.SafetyError):
-                s.transition(self.p, j, "COMMITTED", confirmed=[self.key], independent=True, observations=o)
+                s._offline_transition(self.p, j, "COMMITTED", confirmed=[self.key], independent=True, observations=o)
         with self.assertRaises(s.SafetyError):
-            s.reconcile(self.p, j, self.present)
+            s._offline_reconcile(self.p, j, self.present)
 
     def test_15_unexpected_reference_or_changed_row(self):
         j = self.committed()
         for change in (dict(unexpected_references=True), dict(actual_digest="f"*64), dict(independent=False)):
             with self.assertRaises(s.SafetyError):
-                s.reconcile(self.p, j, {self.key: dict(self.present[self.key], **change)})
-        self.assertEqual(s.reconcile(self.p, j, self.present), {self.key})
+                s._offline_reconcile(self.p, j, {self.key: dict(self.present[self.key], **change)})
+        self.assertEqual(s._offline_reconcile(self.p, j, self.present), {self.key})
 
     def test_16_journal_transitions_and_non_owned_intent(self):
-        j = s.initial_journal(self.p)
+        j = s._offline_initial_journal(self.p)
         with self.assertRaises(s.SafetyError):
-            s.transition(self.p, j, "RUNNING")
+            s._offline_transition(self.p, j, "RUNNING")
         with self.assertRaises(s.SafetyError):
-            s.transition(self.p, j, "SETUP_PENDING", pending=["f"*64], observations=self.absent)
+            s._offline_transition(self.p, j, "SETUP_PENDING", pending=["f"*64], observations=self.absent)
         j = self.committed()
-        j = s.transition(self.p, j, "RUNNING", confirmed=[self.key])
-        j = s.transition(self.p, j, "CLEANUP_PENDING", confirmed=[self.key], pending=[self.key],
+        j = s._offline_transition(self.p, j, "RUNNING", confirmed=[self.key])
+        j = s._offline_transition(self.p, j, "CLEANUP_PENDING", confirmed=[self.key], pending=[self.key],
                          independent=True, observations=self.present)
-        j = s.transition(self.p, j, "VERIFIED_CLEAN", independent=True, observations=self.absent)
+        j = s._offline_transition(self.p, j, "VERIFIED_CLEAN", independent=True, observations=self.absent)
         self.assertEqual(j["state"], "VERIFIED_CLEAN")
-        s.validate_journal(self.p, j)
+        s._offline_validate_journal(self.p, j)
 
     def test_17_atomic_journal_and_stale_revision(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"journal.json"
-            j = s.store_journal(path, self.p)
+            j = s._offline_store_journal(path, self.p)
             self.assertEqual(s.read_json(path), j)
-            nxt = s.store_journal(path, self.p, previous=j, state="SETUP_PENDING",
+            nxt = s._offline_store_journal(path, self.p, previous=j, state="SETUP_PENDING",
                                   pending=[self.key], observations=self.absent)
             self.assertEqual(s.read_json(path), nxt)
             with self.assertRaises(s.SafetyError):
-                s.store_journal(path, self.p, previous=j, state="SETUP_PENDING",
+                s._offline_store_journal(path, self.p, previous=j, state="SETUP_PENDING",
                                 pending=[self.key], observations=self.absent)
             self.assertEqual(s.read_json(path), nxt)
 
     def test_18_interrupted_setup_is_terminal_uncertain(self):
-        j = s.transition(self.p, s.initial_journal(self.p), "SETUP_PENDING", pending=[self.key],
+        j = s._offline_transition(self.p, s._offline_initial_journal(self.p), "SETUP_PENDING", pending=[self.key],
                          observations=self.absent)
-        j = s.transition(self.p, j, "RECOVERY_REQUIRED", pending=[self.key])
+        j = s._offline_transition(self.p, j, "RECOVERY_REQUIRED", pending=[self.key])
         self.assertTrue(j["uncertain"])
         with self.assertRaises(s.SafetyError):
-            s.reconcile(self.p, j, self.present)
+            s._offline_reconcile(self.p, j, self.present)
         with self.assertRaises(s.SafetyError):
-            s.transition(self.p, j, "CLEANUP_PENDING", independent=True, observations=self.present)
+            s._offline_transition(self.p, j, "CLEANUP_PENDING", independent=True, observations=self.present)
 
     def test_19_partial_cleanup_and_uncertain_release(self):
-        j = s.transition(self.p, self.committed(), "CLEANUP_PENDING", confirmed=[self.key],
+        j = s._offline_transition(self.p, self.committed(), "CLEANUP_PENDING", confirmed=[self.key],
                          pending=[self.key], independent=True, observations=self.present)
         with self.assertRaises(s.SafetyError):
-            s.transition(self.p, j, "VERIFIED_CLEAN", independent=True, observations=self.present)
-        j = s.transition(self.p, j, "RECOVERY_REQUIRED", confirmed=[self.key], pending=[self.key])
+            s._offline_transition(self.p, j, "VERIFIED_CLEAN", independent=True, observations=self.present)
+        j = s._offline_transition(self.p, j, "RECOVERY_REQUIRED", confirmed=[self.key], pending=[self.key])
         with self.assertRaises(s.SafetyError):
-            s.reconcile(self.p, j, self.absent)
+            s._offline_reconcile(self.p, j, self.absent)
 
     def test_20_mutation_authorization_and_recovery_window(self):
         args = (self.a, self.p, source(self.a), preflight(self.a), env())
-        s.authorize_mutation(*args, NOW)
+        s._offline_authorize_mutation(*args, NOW)
         after = NOW+timedelta(minutes=36)
         with self.assertRaises(s.SafetyError):
-            s.authorize_mutation(*args, after)
-        s.authorize_mutation(*args, after, recovery=True)
+            s._offline_authorize_mutation(*args, after)
+        s._offline_authorize_mutation(*args, after, recovery=True)
         a = dict(self.a, mode="RECOVERY_ONLY")
         with self.assertRaises(s.SafetyError):
-            s.authorize_mutation(a, self.p, source(a), preflight(a), env(), NOW)
+            s._offline_authorize_mutation(a, self.p, source(a), preflight(a), env(), NOW)
 
     def test_21_concurrency_and_explicit_grants(self):
         c = self.controller()
@@ -617,7 +617,7 @@ class QualificationSafetyTests(unittest.TestCase):
         # unchanged maximum-three assertion on an expressly approved G10 pair.
         a = copy.deepcopy(self.a)
         configure_grant(a, "G10", "T1", cap=3)
-        c = s.SafetyController(a)
+        c = s._OfflineSafetyController(a)
         self.assertTrue(c.sample(telemetry(), NOW))
         tickets = [c.admit("G10", "T1", NOW) for _ in range(3)]
         with self.assertRaisesRegex(s.SafetyError, "CONCURRENCY_LIMIT"):
@@ -627,7 +627,7 @@ class QualificationSafetyTests(unittest.TestCase):
         a = copy.deepcopy(self.a)
         a["grants"] = [dict(scenario="E10", tier="T0")]
         with self.assertRaisesRegex(s.SafetyError, "DEADLOCK_NOT_APPROVED"):
-            s.validate_approval(a)
+            s._offline_validate_approval(a)
 
     def test_22_monitoring_loss_and_environmental_abort(self):
         c = self.controller()
@@ -659,7 +659,7 @@ class QualificationSafetyTests(unittest.TestCase):
         self.assertEqual((record["sample_count"], record["observed_metric_seconds"], record["observed_maximum_seconds"]), (3, 7, 12))
 
     def test_25_evidence_allowlist_and_redaction(self):
-        record = s.run_record(self.a, self.p)
+        record = s._offline_run_record(self.a, self.p)
         text = json.dumps(record)
         for private in ("fixture-host", "q869_test", "operator-01", "IT-01"):
             self.assertNotIn(private, text)
@@ -683,9 +683,11 @@ class QualificationSafetyTests(unittest.TestCase):
             mp.write_text(json.dumps(self.p), encoding="utf-8")
             with patch.dict(os.environ, env(), clear=True), patch.object(s, "observe_source", return_value=source(self.a)), patch.object(cli, "datetime") as clock:
                 clock.now.return_value = NOW
-                with redirect_stdout(io.StringIO()) as out:
-                    self.assertEqual(cli.main(["plan", "--approval-file", str(ap), "--manifest", str(mp)]), 0)
-                self.assertEqual(json.loads(out.getvalue())["status"], "NOT RUN")
+                with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli.main(["plan", "--approval-file", str(ap), "--manifest", str(mp)]), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), "Q869 OFFLINE_PLAN_REJECTED\n")
+                self.assertEqual(s._offline_run_record(self.a, self.p)["status"], "NOT RUN")
         child = subprocess.run([sys.executable, "-c",
                                 "import sys; from tools import qualify_869_sqlserver; "
                                 "assert 'sqlalchemy' not in sys.modules and 'pyodbc' not in sys.modules and 'app.server' not in sys.modules"],
@@ -697,15 +699,15 @@ class QualificationSafetyTests(unittest.TestCase):
 
     def test_r1_01_populated_dev_complete_authorization(self):
         a, p, e = populated()
-        s.authorize_mutation(a, p, source(a), preflight(a), e, NOW)
-        self.assertEqual(s.run_record(a, p)["status"], "NOT RUN")
+        s._offline_authorize_mutation(a, p, source(a), preflight(a), e, NOW)
+        self.assertEqual(s._offline_run_record(a, p)["status"], "NOT RUN")
         for version in (1, 2):
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(dict(a, schema_version=version))
+                s._offline_validate_approval(dict(a, schema_version=version))
             with self.assertRaises(s.SafetyError):
-                s.validate_plan(a, dict(p, schema_version=version), bound=False)
+                s._offline_validate_plan(a, dict(p, schema_version=version), bound=False)
             with self.assertRaises(s.SafetyError):
-                s.validate_preflight(a, dict(preflight(a), schema_version=version))
+                s._offline_validate_preflight(a, dict(preflight(a), schema_version=version))
 
     def test_r1_02_environment_and_backup_fail_closed(self):
         a, p, e = populated()
@@ -717,18 +719,18 @@ class QualificationSafetyTests(unittest.TestCase):
                 else:
                     o["environment"][key] = False
                 with self.subTest(key=key, omit=omit), self.assertRaises(s.SafetyError):
-                    s.authorize_mutation(a, p, source(a), o, e, NOW)
+                    s._offline_authorize_mutation(a, p, source(a), o, e, NOW)
         for key in a["environment"]:
             b = copy.deepcopy(a)
             del b["environment"][key]
             with self.subTest(key=key), self.assertRaises(s.SafetyError):
-                s.validate_approval(b)
+                s._offline_validate_approval(b)
         for change in (dict(backup_at="2029-12-31T00:00:00Z"),
                        dict(reservation_until="2030-01-01T12:40:00Z"),
                        dict(restore_capability_ref=""), dict(restore_evidence_kind="VERIFYONLY")):
             b = dict(a, environment=dict(a["environment"], **change))
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(b)
+                s._offline_validate_approval(b)
 
     def test_r1_03_exact_dev_target_and_routing(self):
         a, p, e = populated()
@@ -739,12 +741,12 @@ class QualificationSafetyTests(unittest.TestCase):
                       "mssql+pyodbc://fixture-host/rplanner",
                       "mssql+pyodbc://fixture-host/rplanner_dev?odbc_connect=opaque"):
             with self.assertRaises(s.SafetyError):
-                s.authorize_mutation(a, p, source(a), preflight(a), dict(e, **{s.URL_ENV: value}), NOW)
+                s._offline_authorize_mutation(a, p, source(a), preflight(a), dict(e, **{s.URL_ENV: value}), NOW)
         with self.assertRaises(s.SafetyError):
-            s.authorize_mutation(a, p, source(a), dict(preflight(a), target=dict(a["target"], server="other")), e, NOW)
+            s._offline_authorize_mutation(a, p, source(a), dict(preflight(a), target=dict(a["target"], server="other")), e, NOW)
         b = dict(a, prerequisites=dict(a["prerequisites"], version="14.0.9999.1"))
         with self.assertRaises(s.SafetyError):
-            s.validate_approval(b)
+            s._offline_validate_approval(b)
 
     def test_r1_04_scope_background_and_blocked_expectations(self):
         a, p, e = populated()
@@ -752,17 +754,17 @@ class QualificationSafetyTests(unittest.TestCase):
             o = preflight(a)
             o["scope"][key] = False
             with self.subTest(key=key), self.assertRaises(s.SafetyError):
-                s.authorize_mutation(a, p, source(a), o, e, NOW)
+                s._offline_authorize_mutation(a, p, source(a), o, e, NOW)
         for key in s.SCOPE_DIGESTS + ("expectations_digest",):
             o = preflight(a)
             o["scope"][key] = "f"*64
             with self.subTest(key=key), self.assertRaisesRegex(s.SafetyError, "BACKGROUND_DRIFT"):
-                s.authorize_mutation(a, p, source(a), o, e, NOW)
+                s._offline_authorize_mutation(a, p, source(a), o, e, NOW)
         a["scope"]["expectations"][0].update(status="BLOCKED", expected_digest=None)
-        s.validate_approval(a)
+        s._offline_validate_approval(a)
         with self.assertRaisesRegex(s.SafetyError, "SCENARIO_BLOCKED"):
-            s.authorize_mutation(a, p, source(a), preflight(a), e, NOW)
-        c = s.SafetyController(a)
+            s._offline_authorize_mutation(a, p, source(a), preflight(a), e, NOW)
+        c = s._OfflineSafetyController(a)
         self.assertTrue(c.sample(telemetry(), NOW))
         with self.assertRaisesRegex(s.SafetyError, "SCENARIO_BLOCKED"):
             c.admit("A06", "T0", NOW)
@@ -773,20 +775,20 @@ class QualificationSafetyTests(unittest.TestCase):
         for change in (dict(week_start="2030-01-08"), dict(expectations=[])):
             b = dict(a, scope=dict(a["scope"], **change))
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(b)
+                s._offline_validate_approval(b)
         for change in (dict(stage="T1"), dict(prior_evidence={}), dict(prior_evidence={"PILOT": dict(prior_review("6"), status="FAIL")}),
                        dict(monitoring_ref=""), dict(monitoring_connections=2)):
             b = dict(a, progression=dict(a["progression"], **change))
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(b)
+                s._offline_validate_approval(b)
         b = copy.deepcopy(a)
         configure_grant(b, "E09", cap=2)
         with self.assertRaises(s.SafetyError):
-            s.validate_approval(b)
+            s._offline_validate_approval(b)
         b["progression"]["contention_ref"] = dict(po_ref="PO-E09", it_ref="IT-E09", max_connections=2,
                                                     lock_seconds=1, mutation_seconds=5)
-        s.validate_approval(b)
-        c = s.SafetyController(b)
+        s._offline_validate_approval(b)
+        c = s._OfflineSafetyController(b)
         self.assertTrue(c.sample(telemetry(), NOW))
         ticket = c.admit("E09", "T0", NOW, kind="mutation")
         self.assertFalse(c.check_operation_deadline(ticket, "lock", NOW, NOW+timedelta(seconds=1)))
@@ -794,17 +796,17 @@ class QualificationSafetyTests(unittest.TestCase):
         configure_grant(b, "A06", "T3")
         b["progression"]["contention_ref"] = None
         with self.assertRaises(s.SafetyError):
-            s.validate_approval(b)
+            s._offline_validate_approval(b)
         b["capacity_tiers"] = {"T3": dict(po_ref="PO-T3", it_ref="IT-T3")}
-        s.validate_approval(b)
+        s._offline_validate_approval(b)
         with self.assertRaises(s.SafetyError):
-            s.validate_preflight(a, dict(preflight(a), monitoring_connection_count=2))
+            s._offline_validate_preflight(a, dict(preflight(a), monitoring_connection_count=2))
 
     def test_r1_06_rollback_and_committed_probe_separate(self):
         for mode in ("ROLLBACK_ONLY", "COMMITTED_STORAGE_ONLY"):
             a, p, e = probe_case(mode)
-            s.authorize_mutation(a, p, source(a), preflight(a), e, NOW)
-            self.assertEqual(s.run_record(a, p)["status"], "NOT RUN")
+            s._offline_authorize_mutation(a, p, source(a), preflight(a), e, NOW)
+            self.assertEqual(s._offline_run_record(a, p)["status"], "NOT RUN")
         record = s.evidence_record("F01", "T0", "NOT RUN", {"rollback_check_passed": True}, probe_mode="ROLLBACK_ONLY")
         self.assertFalse(record["committed_acceptance"])
         with self.assertRaisesRegex(s.SafetyError, "COMMITTED_PROBE_REQUIRED"):
@@ -813,7 +815,7 @@ class QualificationSafetyTests(unittest.TestCase):
             s.evidence_record("F01", "T0", "PASS", {})
         a, p, e = probe_case("ROLLBACK_ONLY", "F05")
         with self.assertRaisesRegex(s.SafetyError, "COMMITTED_PROBE_REQUIRED"):
-            s.validate_approval(a)
+            s._offline_validate_approval(a)
 
     def test_r1_07_missing_mismatched_and_expired_probe_permit(self):
         a, p, e = probe_case()
@@ -824,15 +826,15 @@ class QualificationSafetyTests(unittest.TestCase):
                        dict(a["probe_permit"], target=dict(a["target"], server="other")),
                        dict(a["probe_permit"], scenarios=["F05"])):
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(dict(a, probe_permit=change))
+                s._offline_validate_approval(dict(a, probe_permit=change))
         b = copy.deepcopy(a)
         b["probe_permit"]["run_id"] = ROW_ID
         with self.assertRaises(s.SafetyError):
-            s.authorize_mutation(b, p, source(b), preflight(b), e, NOW)
+            s._offline_authorize_mutation(b, p, source(b), preflight(b), e, NOW)
         after = NOW+timedelta(minutes=6)
         with self.assertRaisesRegex(s.SafetyError, "PROBE_WINDOW_CLOSED"):
-            s.authorize_mutation(a, p, source(a), preflight(a), e, after)
-        s.authorize_mutation(a, p, source(a), preflight(a), e, after, recovery=True)
+            s._offline_authorize_mutation(a, p, source(a), preflight(a), e, after)
+        s._offline_authorize_mutation(a, p, source(a), preflight(a), e, after, recovery=True)
         with tempfile.TemporaryDirectory() as root:
             ap, mp = Path(root)/"approval.json", Path(root)/"manifest.json"
             ap.write_text(json.dumps(a), encoding="utf-8")
@@ -854,19 +856,19 @@ class QualificationSafetyTests(unittest.TestCase):
             q["probe"].update(change)
             bind_probe(b, q)
             with self.assertRaises(s.SafetyError):
-                s.authorize_mutation(b, q, source(b), preflight(b), e, NOW)
+                s._offline_authorize_mutation(b, q, source(b), preflight(b), e, NOW)
         b, q = copy.deepcopy(a), copy.deepcopy(p)
         second = reimage(q["rows"][-1], dict(q["rows"][-1]["values"], id=CONTACT_ID))
         q["rows"].append(second)
         bind_probe(b, q)
         with self.assertRaises(s.SafetyError):
-            s.validate_plan(b, q)
+            s._offline_validate_plan(b, q)
         for change in (dict(active_probe_count=1), dict(active_probe_count=2),
                        dict(probe_constraints_verified=False), dict(probe_triggers_verified=False),
                        dict(probe_workflow_excluded=False)):
             with self.assertRaises(s.SafetyError):
-                s.authorize_mutation(a, p, source(a), dict(preflight(a), **change), e, NOW)
-        c = s.SafetyController(a)
+                s._offline_authorize_mutation(a, p, source(a), dict(preflight(a), **change), e, NOW)
+        c = s._OfflineSafetyController(a)
         self.assertTrue(c.sample(telemetry(), NOW))
         ticket = c.admit("F01", "T0", NOW)
         with self.assertRaisesRegex(s.SafetyError, "CONCURRENCY_LIMIT"):
@@ -879,23 +881,23 @@ class QualificationSafetyTests(unittest.TestCase):
             b = copy.deepcopy(a)
             del b["shared_limits"][key]
             with self.assertRaises(s.SafetyError):
-                s.validate_approval(b)
-            c = s.SafetyController(a)
+                s._offline_validate_approval(b)
+            c = s._OfflineSafetyController(a)
             sample = telemetry()
             del sample[key]
             self.assertFalse(c.sample(sample, NOW))
             self.assertEqual(c.reason, "MONITORING_LOST")
-            c = s.SafetyController(a)
+            c = s._OfflineSafetyController(a)
             self.assertFalse(c.sample(dict(telemetry(), **{key: a["shared_limits"][key]}), NOW))
             self.assertEqual(c.reason, "ENVIRONMENT_ABORT")
         for key in ("business_impact", "ownership_uncertain", "unexpected_consumers"):
-            c = s.SafetyController(a)
+            c = s._OfflineSafetyController(a)
             self.assertFalse(c.sample(dict(telemetry(), **{key: True}), NOW))
             self.assertTrue(c.cancel_requested.is_set())
             with self.assertRaises(s.SafetyError):
                 c.admit("A06", "T0", NOW)
         for key in s.SCOPE_DIGESTS:
-            c = s.SafetyController(a)
+            c = s._OfflineSafetyController(a)
             self.assertFalse(c.sample(dict(telemetry(), **{key: "f"*64}), NOW))
 
     def test_r1_10_operation_deadlines_and_progressive_concurrency(self):
@@ -910,40 +912,40 @@ class QualificationSafetyTests(unittest.TestCase):
         a = copy.deepcopy(self.a)
         a["scope"]["expectations"][0].update(max_active=2, concurrency_ref="CONC-01")
         with self.assertRaises(s.SafetyError):
-            s.validate_approval(a)
+            s._offline_validate_approval(a)
 
     def test_r1_11_recovery_only_restart_gate(self):
         a = dict(self.a, mode="RECOVERY_ONLY")
         after = NOW+timedelta(minutes=36)
-        s.authorize_mutation(a, self.p, source(a), preflight(a), env(), after, recovery=True)
+        s._offline_authorize_mutation(a, self.p, source(a), preflight(a), env(), after, recovery=True)
         with self.assertRaises(s.SafetyError):
-            s.authorize_mutation(a, self.p, source(a), preflight(a), env(), NOW)
+            s._offline_authorize_mutation(a, self.p, source(a), preflight(a), env(), NOW)
         j = self.committed()
-        j = s.transition(self.p, j, "CLEANUP_PENDING", confirmed=[self.key], pending=[self.key],
+        j = s._offline_transition(self.p, j, "CLEANUP_PENDING", confirmed=[self.key], pending=[self.key],
                          independent=True, observations=self.present)
-        clean = s.transition(self.p, j, "VERIFIED_CLEAN", independent=True, observations=self.absent)
+        clean = s._offline_transition(self.p, j, "VERIFIED_CLEAN", independent=True, observations=self.absent)
         o = dict(approval_digest=s.digest(a), plan_digest=s.digest(self.p), target=a["target"],
                  run_id=self.p["run_id"], source=source(a), independent_absence=True,
                  preserved_digest=a["scope"]["preservation_digest"], no_active_transactions=True,
                  no_active_probe=True, reservation_held=True, operator_checks_passed=True,
                  restart_ref="RESTART-01")
-        s.validate_restart(a, self.p, clean, o, after)
+        s._offline_validate_restart(a, self.p, clean, o, after)
         with self.assertRaises(s.SafetyError):
-            s.validate_restart(a, self.p, j, o, after)
+            s._offline_validate_restart(a, self.p, j, o, after)
         for key in ("independent_absence", "no_active_transactions", "no_active_probe",
                     "reservation_held", "operator_checks_passed"):
             with self.assertRaises(s.SafetyError):
-                s.validate_restart(a, self.p, clean, dict(o, **{key: False}), after)
+                s._offline_validate_restart(a, self.p, clean, dict(o, **{key: False}), after)
         with self.assertRaises(s.SafetyError):
-            s.validate_restart(a, self.p, clean, dict(o, preserved_digest="f"*64), after)
+            s._offline_validate_restart(a, self.p, clean, dict(o, preserved_digest="f"*64), after)
         with self.assertRaises(s.SafetyError):
-            s.validate_restart(a, self.p, clean, dict(o, source=dict(source(a), clean=False)), after)
+            s._offline_validate_restart(a, self.p, clean, dict(o, source=dict(source(a), clean=False)), after)
         with self.assertRaises(s.SafetyError):
-            s.validate_restart(a, self.p, clean, o, NOW+timedelta(minutes=46))
+            s._offline_validate_restart(a, self.p, clean, o, NOW+timedelta(minutes=46))
 
     def test_r1_12_populated_evidence_redaction_and_live_cli(self):
         a, p, e = populated()
-        payload = json.dumps(s.run_record(a, p))
+        payload = json.dumps(s._offline_run_record(a, p))
         for private in ("rplanner_dev", "fixture-host", "BACKUP-01", "PROC-01", "IT-RECOVERY"):
             self.assertNotIn(private, payload)
         with patch.dict(os.environ, e, clear=True), patch.object(s, "observe_source", side_effect=AssertionError):
@@ -1012,14 +1014,14 @@ class QualificationSafetyTests(unittest.TestCase):
                     a, p = copy.deepcopy(self.a), copy.deepcopy(self.p)
                     a["fixture_limits"]["T0"].update(AppUser=2, BusinessContact=1)
                     p["rows"].extend([contact, row])
-                    s.validate_plan(a, p, bound=False)
+                    s._offline_validate_plan(a, p, bound=False)
                     for key in expected:
                         bad = copy.deepcopy(p)
                         bad["rows"][-1]["alternate_keys"].remove(key)
                         with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
-                            s.validate_plan(a, bad, bound=False)
+                            s._offline_validate_plan(a, bad, bound=False)
         for values in (user_values(issuer="Q869-issuer"), user_values(roles_json='["Admin"]'),
-                       user_values(employee_external_id="real-id"), user_values(email="real@company.example")):
+                       user_values(employee_external_id="real-id"), user_values(email="person" + chr(64) + "example.invalid")):
             with self.assertRaises(s.SafetyError):
                 s.validate_model_profile("AppUser", values, None)
         with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_RELATION"):
@@ -1042,36 +1044,36 @@ class QualificationSafetyTests(unittest.TestCase):
         q = copy.deepcopy(p)
         q["rows"][-1] = reimage(q["rows"][-1], dict(q["rows"][-1]["values"], project_snapshot_json='{"changed":true}'))
         with self.assertRaisesRegex(s.SafetyError, "PROBE_ROW_MISMATCH"):
-            s.validate_plan(a, q, bound=False)
+            s._offline_validate_plan(a, q, bound=False)
         q["probe"]["payload_digest"] = s.digest(q["rows"][-1]["values"]["project_snapshot_json"])
         with self.assertRaisesRegex(s.SafetyError, "PROBE_PLAN_BINDING"):
-            s.validate_plan(a, q, bound=False)
+            s._offline_validate_plan(a, q, bound=False)
         for change in (dict(kind="project"), dict(status="PREPARED"), dict(drafts_created_count=1),
                        dict(week_start="2030-01-14"), dict(snapshot_fingerprint="8"*64)):
             q = copy.deepcopy(p)
             q["rows"][-1] = reimage(q["rows"][-1], dict(q["rows"][-1]["values"], **change))
             with self.assertRaises(s.SafetyError):
-                s.validate_plan(a, q, bound=False)
+                s._offline_validate_plan(a, q, bound=False)
 
     def test_r1a_06_legacy_and_malformed_journal_entry_points(self):
-        j = s.initial_journal(self.p)
+        j = s._offline_initial_journal(self.p)
         for p in (dict(self.p, schema_version=2), dict(self.p, rows=[]),
                   dict(self.p, rows=[dict(self.p["rows"][0], expected_row_digest="f"*64)])):
             matching = dict(j, plan_digest=s.digest(p))
             with self.assertRaises(s.SafetyError):
-                s.initial_journal(p)
+                s._offline_initial_journal(p)
             with self.assertRaises(s.SafetyError):
-                s.validate_journal(p, matching)
+                s._offline_validate_journal(p, matching)
             with self.assertRaises(s.SafetyError):
-                s.transition(p, matching, "SETUP_PENDING", pending=[self.key], observations=self.absent)
+                s._offline_transition(p, matching, "SETUP_PENDING", pending=[self.key], observations=self.absent)
             with self.assertRaises(s.SafetyError):
-                s.reconcile(p, matching, self.absent)
+                s._offline_reconcile(p, matching, self.absent)
             with tempfile.TemporaryDirectory() as root, self.assertRaises(s.SafetyError):
-                s.store_journal(Path(root)/"journal.json", p)
+                s._offline_store_journal(Path(root)/"journal.json", p)
         changed = copy.deepcopy(self.p)
         changed["rows"][0] = managed_row("Project", dict(project_values(), name="Q869-changed"))
         with self.assertRaisesRegex(s.SafetyError, "JOURNAL_BINDING"):
-            s.validate_journal(changed, j)
+            s._offline_validate_journal(changed, j)
 
     def test_r1a_07_actual_orm_metadata_inventory(self):
         from app.infrastructure.sql import Base
@@ -1113,10 +1115,12 @@ class QualificationSafetyTests(unittest.TestCase):
                                       for constraint in table.constraints if isinstance(constraint, UniqueConstraint)}
                 unique_indexes = {tuple(c.name for c in index.columns) for index in table.indexes if index.unique}
                 self.assertEqual(unique_constraints | unique_indexes, set(unique))
-                predicates = {tuple(c.name for c in index.columns): str(index.dialect_options["mssql"]["where"])
-                              for index in table.indexes if index.unique and
-                              index.dialect_options["mssql"]["where"] is not None}
-                self.assertEqual(predicates, s.FILTERED_UNIQUE.get(model, {}))
+                for dialect in ("sqlite", "mssql"):
+                    predicates = {tuple(c.name for c in index.columns):
+                                  str(index.dialect_options[dialect]["where"])
+                                  for index in table.indexes if index.unique and
+                                  index.dialect_options[dialect]["where"] is not None}
+                    self.assertEqual(predicates, s.FILTERED_UNIQUE.get(model, {}), dialect)
         inbound = {(table.name, fk.parent.name, fk.target_fullname, fk.ondelete)
                    for table in Base.metadata.tables.values() for fk in table.foreign_keys
                    if fk.target_fullname.split(".")[0] in {entry[0] for entry in s.MODELS.values()}}
@@ -1179,33 +1183,39 @@ class QualificationSafetyTests(unittest.TestCase):
             s.validate_asset_origin(dict(cases[3][0], resource_period_mode="BOUNDED"), lookup)
 
     def test_r1a_09_resource_nonunique_collision_and_owned_multiplicity(self):
-        def resource(id):
-            return managed_row("Resource", dict(id=id, external_id="Q869-employee", name="Q869-resource",
-                email=None, residence_city=None, coordinator_contact_id=None, resource_class=None,
-                competencies=None, note=None, active=True, erp_status=None, erp_active=True,
-                erp_department_description=None, erp_department_code=None, erp_employee_class=None,
-                erp_supervisor_external_id=None, erp_phone=None, erp_branch_code=None, erp_contact_id=None,
-                sort_order=0, created_at=STAMP, updated_at=STAMP))
-        r1, r2 = resource(RESOURCE_ID), resource(USER_ID)
-        self.assertEqual(r1["alternate_keys"], [])
-        self.assertEqual(r1["collision_keys"], [dict(external_id="Q869-employee")])
-        a, p = copy.deepcopy(self.a), copy.deepcopy(self.p)
-        configure_grant(a, "B06")
-        a["fixture_limits"]["T0"]["Resource"] = 2
-        p["scenarios"] = ["B06"]
-        p["rows"].extend([r1, r2])
-        with self.assertRaisesRegex(s.SafetyError, "MULTIPLICITY_VIEW_MISMATCH"):
-            s.validate_plan(a, p, bound=False)
-        p["resource_multiplicity"] = [dict(external_id="Q869-employee",
+        r1 = managed_row("Resource", catalogue_resource_values(external_id="Q869-employee"))
+        r2 = managed_row("Resource", catalogue_resource_values(id=catalogue_id(2), external_id="Q869-employee"))
+        self.assertEqual(r1["alternate_keys"], [dict(external_id="Q869-employee")])
+        self.assertEqual(r1["collision_keys"], [])
+        a, p = catalogue_plan([r1, r2], "B06")
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+            s._offline_validate_plan(a, p, bound=False)
+        declaration = [dict(external_id="Q869-employee",
             identities=sorted([r1["identity"], r2["identity"]], key=s.row_key))]
-        s.validate_plan(a, p, bound=False)
-        j = s.initial_journal(p)
+        p["resource_multiplicity"] = declaration
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+            s._offline_validate_plan(a, p, bound=False)
+
+        # Distinct Resource keys, explicit conflicting AppUser/contact bridge.
+        r2 = reimage(r2, dict(r2["values"], external_id="Q869-other"))
+        contact = managed_row("BusinessContact", contact_values(external_system="RESOURCEPLANNER",
+                              external_entity="EMPLOYEE", external_id="Q869-other"))
+        user = managed_row("AppUser", user_values(employee_external_id="Q869-employee",
+                           business_contact_id=CONTACT_ID), [ref("business_contact_id", contact)])
+        a, p = catalogue_plan([r1, r2, contact, user], "B06")
+        p["rows"][0] = managed_row("Project", dict(project_values(), project_manager_external_id="Q869-employee"))
+        s._offline_validate_plan(a, p, bound=False)
+        p["resource_multiplicity"] = declaration
+        with self.assertRaisesRegex(s.SafetyError, "MULTIPLICITY_VIEW_MISMATCH"):
+            s._offline_validate_plan(a, p, bound=False)
+        p["resource_multiplicity"] = []
+        j = s._offline_initial_journal(p)
         observations = {s.row_key(row["identity"]): dict(exists=False, actual_digest=None,
                         alternate_collision=False, unexpected_references=False,
                         independent=True, transaction_confirmed=False) for row in p["rows"]}
         observations[s.row_key(r1["identity"])]["alternate_collision"] = True
         with self.assertRaisesRegex(s.SafetyError, "COLLISION_OR_REFERENCE"):
-            s.reconcile(p, j, observations)
+            s._offline_reconcile(p, j, observations)
 
     def test_r1a_10_composite_and_logical_parent_views(self):
         p = managed_row("Project", project_values())
@@ -1230,49 +1240,91 @@ class QualificationSafetyTests(unittest.TestCase):
             s.reconcile_managed_graph([comp, cls])
 
     def test_r1a_11_single_scenario_multiplicity_authority(self):
-        def resource(identity):
-            return managed_row("Resource", dict(id=identity, external_id="Q869-employee",
-                name="Q869-resource", email=None, residence_city=None, coordinator_contact_id=None,
-                resource_class=None, competencies=None, note=None, active=True, erp_status=None,
-                erp_active=True, erp_department_description=None, erp_department_code=None,
-                erp_employee_class=None, erp_supervisor_external_id=None, erp_phone=None,
-                erp_branch_code=None, erp_contact_id=None, sort_order=0, created_at=STAMP,
-                updated_at=STAMP))
-        p = copy.deepcopy(self.p)
-        r1, r2 = resource(RESOURCE_ID), resource(USER_ID)
-        p["rows"].extend([r1, r2])
-        p["resource_multiplicity"] = [dict(external_id="Q869-employee",
-            identities=sorted([r1["identity"], r2["identity"]], key=s.row_key))]
-        for scenario in ("B06", "B11"):
-            p["scenarios"] = [scenario]
-            s.validate_ownership_structure(p)
-            s.initial_journal(p)
-        for scenarios in (["A06"], ["B06", "A06"], ["B11", "B07"], ["B06", "B11"]):
+        r1 = managed_row("Resource", catalogue_resource_values(external_id="Q869-employee"))
+        r2 = managed_row("Resource", catalogue_resource_values(id=catalogue_id(2), external_id="Q869-employee"))
+        for scenarios in (["B06"], ["B11"], ["A06"], ["B06", "A06"],
+                          ["B11", "B07"], ["B06", "B11"]):
+            p = copy.deepcopy(self.p)
             p["scenarios"] = scenarios
-            with self.assertRaisesRegex(s.SafetyError, "OWNED_MULTIPLICITY_NOT_AUTHORIZED"):
-                s.validate_ownership_structure(p)
-            with self.assertRaisesRegex(s.SafetyError, "OWNED_MULTIPLICITY_NOT_AUTHORIZED"):
-                s.initial_journal(p)
+            p["rows"].extend([r1, r2])
+            for declaration in ([], [dict(external_id="Q869-employee",
+                    identities=sorted([r1["identity"], r2["identity"]], key=s.row_key))]):
+                p["resource_multiplicity"] = declaration
+                for call in (s._offline_validate_ownership_structure, s._offline_initial_journal):
+                    with self.subTest(scenarios=scenarios, declaration=bool(declaration)), \
+                            self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+                        call(p)
+            p["rows"][-1] = reimage(r2, dict(r2["values"], external_id="Q869-other"))
+            for call in (s._offline_validate_ownership_structure, s._offline_initial_journal):
+                with self.assertRaisesRegex(s.SafetyError, "MULTIPLICITY_VIEW_MISMATCH"):
+                    call(p)
+
+    def test_v1_r2_resource_physical_key_views_and_nulls(self):
+        r1 = managed_row("Resource", catalogue_resource_values(external_id="Q869-employee"))
+        r2 = managed_row("Resource", catalogue_resource_values(id=catalogue_id(2), external_id="Q869-EMPLOYEE"))
+        with self.assertRaisesRegex(s.SafetyError, "PHYSICAL_KEY_COLLATION_COLLISION"):
+            s.reconcile_managed_graph([r1, r2])
+        for invalid in ([], [dict(external_id=None)], [dict(external_id="Q869-other")],
+                        r1["alternate_keys"] + [dict(id=RESOURCE_ID)]):
+            bad = dict(r1, alternate_keys=invalid)
+            with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+                s.reconcile_managed_graph([bad])
+        nulls = [reimage(row, dict(row["values"], external_id=None)) for row in (r1, r2)]
+        self.assertTrue(all(row["alternate_keys"] == row["collision_keys"] == [] for row in nulls))
+        a, p = catalogue_plan(nulls, "B06")
+        self.assertEqual(len(s._offline_validate_plan(a, p, bound=False)), 3)
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+            s.reconcile_managed_graph([dict(nulls[0], alternate_keys=[dict(external_id=None)])])
+
+    def test_v1_r2_legacy_unfiltered_unique_keys(self):
+        # Structural tests only: neither legacy profile is admitted.
+        project = managed_row("Project", project_values())
+        request_values = dict(id=catalogue_id(3), legacy_demand_number=None, project_id=ROW_ID,
+            work_package_id=None, erp_task_code=None, erp_task_label=None, requester_user_id=None,
+            requester_external_id=None, requester_name=None, operational_responsible_override_contact_id=None,
+            request_type="Q869-type", priority="Normale", confirmation="Confirmée", desired_start=None,
+            desired_end=None, description=None, site_client=None, site_contact_name=None,
+            site_contact_phone=None, include_project_manager_contact_phone=False,
+            project_manager_contact_phone=None, location=None, resource_count=1, required_competencies=None,
+            estimated_hours=None, estimated_days=None, proposed_resource_id=None, status="Q869-status",
+            cancellation_request_id=None, cancellation_state=None, cancellation_requested_by_user_id=None,
+            cancellation_requested_at=None, cancellation_reason=None, cancellation_resolved_by_user_id=None,
+            cancellation_resolved_at=None, cancellation_resolution_comment=None, approved_by_external_id=None,
+            approved_by_name=None, approved_at=None, approval_comment=None, emergency_override_active=False,
+            emergency_override_reason=None, emergency_override_by_name=None, emergency_override_at=None,
+            aggregate_version=1, line_mode=False, created_at=STAMP, updated_at=STAMP)
+        for model, values, column in (("WorkforceRequest", request_values, "legacy_demand_number"),
+                                      ("ResourceRequirement", requirement_values(), "legacy_segment_id")):
+            for value in (None, "Q869-run-01"):
+                with self.subTest(model=model, value=value):
+                    r1 = managed_row(model, dict(values, **{column: value}), [ref("project_id", project)])
+                    self.assertEqual(r1["alternate_keys"], [{column: value}])
+                    s.reconcile_managed_graph([project, r1])
+                    r2 = reimage(r1, dict(r1["values"], id=catalogue_id(4)))
+                    with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+                        s.reconcile_managed_graph([project, r1, r2])
+                    with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
+                        s.reconcile_managed_graph([project, dict(r1, alternate_keys=[])])
 
     def test_r1a_12_employee_roots_and_inexact_keys(self):
         p = copy.deepcopy(self.p)
         p["scenarios"] = ["B01"]
         project = dict(project_values(), project_manager_external_id="Q869-employee")
         p["rows"] = [managed_row("Project", project)]
-        s.validate_ownership_structure(p)
+        s._offline_validate_ownership_structure(p)
         p["scenarios"] = ["B07"]
         for value in ("q869-employee", "Q869-employ\u00e9", "Q869-employee "):
             p["rows"] = [managed_row("Project", dict(project, project_manager_external_id=value))]
-            rows, _ = s.validate_ownership_structure(p)
+            rows, _ = s._offline_validate_ownership_structure(p)
             self.assertEqual(rows[s.row_key(p["rows"][0]["identity"])][1]["project_manager_external_id"], value)
         for scenarios in (["A06"], ["B07", "B01"]):
             p["scenarios"] = scenarios
             with self.assertRaisesRegex(s.SafetyError, "INVALID_TOKEN"):
-                s.validate_ownership_structure(p)
+                s._offline_validate_ownership_structure(p)
         p["scenarios"] = ["B07"]
         p["rows"] = [managed_row("Project", dict(project, project_manager_external_id="real-employee"))]
         with self.assertRaisesRegex(s.SafetyError, "INVALID_TOKEN"):
-            s.validate_ownership_structure(p)
+            s._offline_validate_ownership_structure(p)
 
     def test_r1a_13_draft_profiles_remain_gated(self):
         p = copy.deepcopy(self.p)
@@ -1281,24 +1333,24 @@ class QualificationSafetyTests(unittest.TestCase):
             qualification_policy="ANY_ASSIGNED_WORKFORCE", active=True, metadata_json=None,
             created_at=STAMP, updated_at=STAMP))
         p["rows"].append(asset_type)
-        s.validate_ownership_structure(p)
+        s._offline_validate_ownership_structure(p)
         self.assertEqual(set(s.MODELS) - s.REVIEWED_PROFILES, {
             "ResourceAvailabilityRule", "AvailabilityRuleResourceClass", "WorkforceRequest",
             "RequestLine", "ResourceRequirement", "Shift", "AssetRequirement", "AssetAllocation",
         })
         p["rows"][-1] = reimage(asset_type, dict(asset_type["values"], occupancy_policy="UNSUPPORTED"))
         with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_ASSET_POLICY"):
-            s.validate_ownership_structure(p)
+            s._offline_validate_ownership_structure(p)
         holiday = managed_row("ResourceAvailabilityRule", dict(id=RESOURCE_ID, legacy_id=None,
             resource_id=None, availability_type="Jour f\u00e9ri\u00e9", start_date="2030-01-07",
             end_date="2030-01-07", weekdays=None, start_time=None, end_time=None, note=None,
             active=True, created_at=STAMP, updated_at=STAMP))
         p["rows"][-1] = holiday
         with self.assertRaisesRegex(s.SafetyError, "R1A_PROFILE_REVIEW_REQUIRED"):
-            s.validate_ownership_structure(p)
+            s._offline_validate_ownership_structure(p)
         p["rows"][-1] = reimage(holiday, dict(holiday["values"], end_date="2030-01-14"))
         with self.assertRaisesRegex(s.SafetyError, "GLOBAL_RULE_SCOPE_REQUIRED"):
-            s.validate_ownership_structure(p)
+            s._offline_validate_ownership_structure(p)
 
 
     def test_c1a_task_catalogue_full_plan(self):
@@ -1315,13 +1367,13 @@ class QualificationSafetyTests(unittest.TestCase):
             preferred_resource_id=RESOURCE_ID, resource_class_code="Q869-class",
             workforce_eligible=True, preferred_resource_version=2), refs)
         a, p = catalogue_plan([contact, resource, cls, task], "C03")
-        self.assertEqual(len(s.validate_plan(a, p, bound=False)), 5)
+        self.assertEqual(len(s._offline_validate_plan(a, p, bound=False)), 5)
         a["manifest_digest"] = s.digest(p)
-        self.assertEqual(len(s.validate_plan(a, p)), 5)
+        self.assertEqual(len(s._offline_validate_plan(a, p)), 5)
         for code, status, active in (("216", "Actif", True), ("T-216", "Open", True),
                                       ("A.2", "Inactif", False), ("Q869-task", "Inactive", False)):
             changed = reimage(task, dict(task["values"], task_code=code, status=status, active=active))
-            s.validate_plan(a, catalogue_replace(p, task, changed), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, task, changed), bound=False)
         for field, value, error in (
             ("status", "UNKNOWN", "UNSUPPORTED_TASK_STATUS"), ("active", False, "TASK_STATUS_MISMATCH"),
             ("task_code", "bad code", "INVALID_TOKEN"), ("preferred_resource_version", 0, "INVALID_VERSION"),
@@ -1332,14 +1384,14 @@ class QualificationSafetyTests(unittest.TestCase):
         ):
             with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, error):
                 changed = reimage(task, dict(task["values"], **{field: value}))
-                s.validate_plan(a, catalogue_replace(p, task, changed), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, task, changed), bound=False)
         for field, replacement, error in (
             ("task_code", None, "REQUIRED_VALUE"), ("active", 1, "INVALID_BOOLEAN"),
             ("preferred_resource_version", True, "INVALID_INTEGER"),
         ):
             bad = copy.deepcopy(task); bad["values"][field] = replacement
             with self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, task, bad), bound=False)
         for extra in (False, True):
             bad = copy.deepcopy(task)
             if extra:
@@ -1347,34 +1399,34 @@ class QualificationSafetyTests(unittest.TestCase):
             else:
                 del bad["values"]["erp_task_id"]
             with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, task, bad), bound=False)
         for key in ("alternate_keys", "references"):
             bad = copy.deepcopy(task); bad[key] = []
             with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH|REFERENCE_VIEW_MISMATCH"):
-                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, task, bad), bound=False)
         bad = copy.deepcopy(task); bad["references"][0]["target_column"] = "id"
         with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
-            s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, task, bad), bound=False)
         for field in ("operational_responsible_contact_id", "preferred_resource_id"):
             bad = copy.deepcopy(task)
             next(x for x in bad["references"] if x["column"] == field)["kind"] = "LOGICAL"
             with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
-                s.validate_plan(a, catalogue_replace(p, task, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, task, bad), bound=False)
         # Same local code is valid under another owned project, never a global key.
         other = managed_row("Project", dict(project_values(), id=catalogue_id(4), number="Q869-other"))
         second = managed_row("TaskCatalogEntry", catalogue_task_values(
             id=catalogue_id(5), project_number="Q869-other"), [ref("project_number", other, "number", "LOGICAL")])
         q = copy.deepcopy(p); q["rows"].extend([other, second])
-        s.validate_plan(a, q, bound=False)
+        s._offline_validate_plan(a, q, bound=False)
         duplicate = reimage(task, dict(task["values"], id=catalogue_id(6)))
         q = copy.deepcopy(p); q["rows"].append(duplicate)
         with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
-            s.validate_plan(a, q, bound=False)
+            s._offline_validate_plan(a, q, bound=False)
         first = reimage(task, dict(task["values"], task_code="T-216"))
         second = reimage(first, dict(first["values"], id=catalogue_id(6), task_code="t-216"))
         q = catalogue_replace(p, task, first); q["rows"].append(second)
         with self.assertRaisesRegex(s.SafetyError, "CATALOGUE_COLLATION_COLLISION"):
-            s.validate_plan(a, q, bound=False)
+            s._offline_validate_plan(a, q, bound=False)
 
     def test_c1a_asset_type_full_plan(self):
         typ = managed_row("AssetType", catalogue_type_values())
@@ -1382,9 +1434,9 @@ class QualificationSafetyTests(unittest.TestCase):
         for category in ("VEHICLE", "EQUIPMENT", "TOOL", "WORKCENTER"):
             for active in (True, False):
                 changed = reimage(typ, dict(typ["values"], category=category, active=active, metadata_json="{}"))
-                s.validate_plan(a, catalogue_replace(p, typ, changed), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, typ, changed), bound=False)
         a["manifest_digest"] = s.digest(p)
-        s.validate_plan(a, p)
+        s._offline_validate_plan(a, p)
         for field, value, error in (
             ("category", "UNKNOWN", "UNSUPPORTED_ASSET_POLICY"),
             ("occupancy_policy", "HOURLY", "UNSUPPORTED_ASSET_POLICY"),
@@ -1393,25 +1445,25 @@ class QualificationSafetyTests(unittest.TestCase):
             ("code", "real-code", "INVALID_TOKEN"),
         ):
             with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, catalogue_replace(p, typ, reimage(typ, dict(typ["values"], **{field: value}))), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, typ, reimage(typ, dict(typ["values"], **{field: value}))), bound=False)
         for field, value, error in (("active", "true", "INVALID_BOOLEAN"), ("label", None, "REQUIRED_VALUE")):
             bad = copy.deepcopy(typ); bad["values"][field] = value
             with self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
         bad = copy.deepcopy(typ); del bad["values"]["metadata_json"]
         with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-            s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
         bad = copy.deepcopy(typ); bad["values"]["external_id"] = None
         with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-            s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
         bad = copy.deepcopy(typ); bad["alternate_keys"] = []
         with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_VIEW_MISMATCH"):
-            s.validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, typ, bad), bound=False)
         for code, error in (("Q869-type", "ALTERNATE_COLLISION"), ("q869-TYPE", "CATALOGUE_COLLATION_COLLISION")):
             q = copy.deepcopy(p); q["rows"].append(managed_row("AssetType",
                 catalogue_type_values(id=catalogue_id(7), code=code)))
             with self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, q, bound=False)
+                s._offline_validate_plan(a, q, bound=False)
 
     def test_c1a_asset_full_plan(self):
         typ = managed_row("AssetType", catalogue_type_values(active=False))
@@ -1419,38 +1471,38 @@ class QualificationSafetyTests(unittest.TestCase):
         a, p = catalogue_plan([asset, typ])
         for active in (True, False):
             changed = reimage(asset, dict(asset["values"], active=active, metadata_json="{}"))
-            s.validate_plan(a, catalogue_replace(p, asset, changed), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, asset, changed), bound=False)
         a["manifest_digest"] = s.digest(p)
-        s.validate_plan(a, p)
+        s._offline_validate_plan(a, p)
         for field, value, error in (("asset_type_id", catalogue_id(99), "UNOWNED_REFERENCE"),
                                       ("metadata_json", '{"operational":true}', "UNSUPPORTED_VALUE"),
                                       ("code", "real-asset", "INVALID_TOKEN")):
             with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, catalogue_replace(p, asset, reimage(asset, dict(asset["values"], **{field: value}))), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, asset, reimage(asset, dict(asset["values"], **{field: value}))), bound=False)
         for field, value, error in (("asset_type_id", None, "REQUIRED_VALUE"), ("active", 0, "INVALID_BOOLEAN")):
             bad = copy.deepcopy(asset); bad["values"][field] = value
             with self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
         bad = copy.deepcopy(asset); del bad["values"]["asset_type_id"]
         with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-            s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
         bad = copy.deepcopy(asset); bad["values"]["operator_resource_id"] = None
         with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-            s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
         for key, error in (("alternate_keys", "ALTERNATE_VIEW_MISMATCH"), ("references", "REFERENCE_VIEW_MISMATCH")):
             bad = copy.deepcopy(asset); bad[key] = []
             with self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
         bad = copy.deepcopy(asset); bad["references"][0]["kind"] = "LOGICAL"
         with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
-            s.validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, asset, bad), bound=False)
         for code, error in (("Q869-asset", "ALTERNATE_COLLISION"), ("q869-ASSET", "CATALOGUE_COLLATION_COLLISION")):
             q = copy.deepcopy(p); q["rows"].append(reimage(asset, dict(asset["values"], id=catalogue_id(8), code=code)))
             with self.assertRaisesRegex(s.SafetyError, error):
-                s.validate_plan(a, q, bound=False)
+                s._offline_validate_plan(a, q, bound=False)
         q = copy.deepcopy(p); q["rows"].remove(typ)
         with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
-            s.validate_plan(a, q, bound=False)
+            s._offline_validate_plan(a, q, bound=False)
 
     def test_c1a_asset_type_competency_full_plan(self):
         typ = managed_row("AssetType", catalogue_type_values())
@@ -1463,40 +1515,40 @@ class QualificationSafetyTests(unittest.TestCase):
             dict(asset_type_id=catalogue_id(2), competency_id=catalogue_id(9)),
             [ref("asset_type_id", typ), ref("competency_id", comp2)])
         a, p = catalogue_plan([pair2, comp, typ, pair, comp2])
-        self.assertEqual(len(s.validate_plan(a, p, bound=False)), 6)
+        self.assertEqual(len(s._offline_validate_plan(a, p, bound=False)), 6)
         a["manifest_digest"] = s.digest(p)
-        s.validate_plan(a, p)
-        _, ordered = s.validate_ownership_structure(p)
+        s._offline_validate_plan(a, p)
+        _, ordered = s._offline_validate_ownership_structure(p)
         for parent in (typ, comp):
             self.assertLess(ordered.index(s.row_key(parent["identity"])), ordered.index(s.row_key(pair["identity"])))
         # Empty association and multiple associations both legitimate.
         q = copy.deepcopy(p); q["rows"].remove(pair); q["rows"].remove(pair2)
-        s.validate_plan(a, q, bound=False)
+        s._offline_validate_plan(a, q, bound=False)
         for field in ("asset_type_id", "competency_id"):
             bad = copy.deepcopy(pair); bad["identity"]["key"][field] = catalogue_id(98)
             with self.assertRaisesRegex(s.SafetyError, "IDENTITY_MISMATCH"):
-                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
             bad = copy.deepcopy(pair); bad["values"][field] = None
             with self.assertRaisesRegex(s.SafetyError, "REQUIRED_VALUE"):
-                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
             bad = copy.deepcopy(pair); del bad["values"][field]
             with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
             bad = copy.deepcopy(pair); bad["references"] = [x for x in bad["references"] if x["column"] != field]
             with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
-                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
             bad = reimage(pair, dict(pair["values"], **{field: catalogue_id(98)}))
             with self.assertRaisesRegex(s.SafetyError, "UNOWNED_REFERENCE"):
-                s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+                s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
         bad = copy.deepcopy(pair); bad["values"]["active"] = True
         with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
-            s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
         bad = copy.deepcopy(pair); bad["references"][1]["identity"] = comp2["identity"]
         with self.assertRaisesRegex(s.SafetyError, "REFERENCE_VIEW_MISMATCH"):
-            s.validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
+            s._offline_validate_plan(a, catalogue_replace(p, pair, bad), bound=False)
         q = copy.deepcopy(p); q["rows"].append(pair)
         with self.assertRaisesRegex(s.SafetyError, "DUPLICATE_ROW"):
-            s.validate_plan(a, q, bound=False)
+            s._offline_validate_plan(a, q, bound=False)
 
     def test_c1a_catalogue_incoming_fk_inventory(self):
         from app.infrastructure.sql import Base
@@ -1794,11 +1846,11 @@ class QualificationSafetyTests(unittest.TestCase):
         for rows in ([rule], [cls, rule, membership]):
             a, p = catalogue_plan(rows, "C08")
             with self.assertRaisesRegex(s.SafetyError, "R1A_PROFILE_REVIEW_REQUIRED"):
-                s.validate_plan(a, p, bound=False)
+                s._offline_validate_plan(a, p, bound=False)
         outside = impact_rule(112, start_date="2030-02-01", end_date="2030-02-03")
         a, p = catalogue_plan([outside], "C08")
         with self.assertRaisesRegex(s.SafetyError, "GLOBAL_RULE_SCOPE_REQUIRED"):
-            s.validate_plan(a, p, bound=False)
+            s._offline_validate_plan(a, p, bound=False)
 
 
     def test_c1b2a_partial_explicit_manifest_binding(self):
@@ -2031,13 +2083,131 @@ class QualificationSafetyTests(unittest.TestCase):
             aa["manifest_digest"] = s.digest(pp)
             with self.subTest(keys=keys), self.assertRaises(s.SafetyError):
                 s.validate_availability_manifest_binding(aa, pp)
-            if len(keys) == 1:
-                for call in (lambda: s.validate_approval(aa), lambda: s.validate_ownership_structure(pp),
-                             lambda: s.authorize_window(aa, NOW), lambda: s.scope_expectation(aa, "C08", "T0"),
-                             lambda: s.initial_journal(pp)):
-                    with self.assertRaisesRegex(s.SafetyError, "C1B2_AUTHORITY_DEFERRED"):
-                        call()
+            for call in (lambda: s.validate_approval(aa), lambda: s.validate_ownership_structure(pp),
+                         lambda: s.authorize_window(aa, NOW), lambda: s.scope_expectation(aa, "C08", "T0"),
+                         lambda: s.initial_journal(pp)):
+                with self.assertRaisesRegex(s.SafetyError, "C1B2_AUTHORITY_DEFERRED"):
+                    call()
 
+    def test_v1_r2a_public_authority_revision_and_stripping(self):
+        a, p = impact_binding_case()
+        self.assertIsNone(s.validate_availability_manifest_binding(a, p))
+        for change in ("complete", "missing", "obsolete", "contradictory", "downgrade", "strip",
+                       "strip_impact", "strip_requirements", "strip_and_downgrade"):
+            aa, pp = copy.deepcopy(a), copy.deepcopy(p)
+            for doc in (aa, pp):
+                if change == "missing":
+                    del doc["ownership_contract"]
+                elif change == "obsolete":
+                    doc["ownership_contract"] = "Q869_PHYSICAL_OWNERSHIP_0"
+                elif change == "contradictory":
+                    doc["ownership_contract"] = True
+                if change in ("downgrade", "strip_and_downgrade"):
+                    doc["schema_version"] = 2
+                if change in ("strip", "strip_impact", "strip_and_downgrade"):
+                    del doc["availability_impact"]
+                if change in ("strip", "strip_requirements", "strip_and_downgrade"):
+                    del doc["scenario_requirements"]
+            aa["manifest_digest"] = s.digest(pp)
+            if change == "complete":
+                self.assertIsNone(s.validate_availability_manifest_binding(aa, pp))
+            else:
+                with self.subTest(change=change), self.assertRaises(s.SafetyError):
+                    s.validate_availability_manifest_binding(aa, pp)
+            expected = ("VERSION" if change in ("downgrade", "strip_and_downgrade")
+                        else "OWNERSHIP_CONTRACT_REQUIRED" if change in ("missing", "obsolete", "contradictory")
+                        else "C1B2_AUTHORITY_DEFERRED")
+            calls = (
+                lambda: s.validate_approval(aa), lambda: s.validate_plan(aa, pp),
+                lambda: s.validate_plan(aa, pp, bound=False),
+                lambda: s.validate_ownership_structure(pp),
+                lambda: s.validate_preflight(aa, preflight(aa)),
+                lambda: s.authorize_window(aa, NOW),
+                lambda: s.authorize_window(aa, NOW, recovery=True),
+                lambda: s.authorize_probe_window(aa, NOW),
+                lambda: s.scope_expectation(aa, "C08", "T0"),
+                lambda: s.validate_probe_permit(aa, {("C08", "T0")}),
+                lambda: s.authorize_mutation(aa, pp, source(aa), preflight(aa), env(), NOW),
+                lambda: s.authorize_mutation(aa, pp, source(aa), preflight(aa), env(), NOW, recovery=True),
+                lambda: s.initial_journal(pp), lambda: s.validate_journal(pp, {}),
+                lambda: s.transition(pp, {}, "SETUP_PENDING"),
+                lambda: s.reconcile(pp, {}, {}), lambda: s.validate_restart(aa, pp, {}, {}, NOW),
+                lambda: s.SafetyController(aa), lambda: s.run_record(aa, pp),
+            )
+            for i, call in enumerate(calls):
+                with self.subTest(change=change, route=i), self.assertRaisesRegex(s.SafetyError, "^" + expected + "$"):
+                    call()
+            with tempfile.TemporaryDirectory() as root:
+                path = Path(root)/"journal.json"
+                with patch.object(s.os, "open", side_effect=AssertionError("unexpected file open")) as lock, \
+                        patch.object(s.tempfile, "NamedTemporaryFile", side_effect=AssertionError("unexpected temp file")) as temp, \
+                        patch.object(s.os, "replace", side_effect=AssertionError("unexpected replace")) as replace:
+                    for kwargs in ({}, dict(previous={}, state="SETUP_PENDING")):
+                        with self.subTest(change=change, journal=bool(kwargs)), \
+                                self.assertRaisesRegex(s.SafetyError, "^" + expected + "$"):
+                            s.store_journal(path, pp, **kwargs)
+                    lock.assert_not_called()
+                    temp.assert_not_called()
+                    replace.assert_not_called()
+                self.assertEqual(list(path.parent.iterdir()), [])
+
+    def test_v1_r2a_stale_bindings_do_not_transfer(self):
+        a, p = impact_binding_case()
+        stripped = {k: v for k, v in p.items() if k not in
+                    {"ownership_contract", "availability_impact", "scenario_requirements"}}
+        self.assertEqual(stripped["rows"][0]["expected_row_digest"],
+                         p["rows"][0]["expected_row_digest"])
+        bad = dict(a, manifest_digest=s.digest(stripped))
+        with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
+            s.validate_availability_manifest_binding(bad, p)
+        a, p, _ = probe_case()
+        stale = dict(p); del stale["ownership_contract"]
+        a["manifest_digest"] = s.digest(stale)
+        a["probe_permit"]["manifest_digest"] = s.digest(stale)
+        with self.assertRaisesRegex(s.SafetyError, "PROBE_PLAN_BINDING"):
+            s._offline_validate_plan(a, p, bound=False)
+        with self.assertRaises(s.SafetyError):
+            s.validate_plan(a, p, bound=False)
+        j = s._offline_initial_journal(self.p)
+        legacy = dict(self.p); del legacy["ownership_contract"]
+        stale_journal = dict(j, plan_digest=s.digest(legacy))
+        with self.assertRaisesRegex(s.SafetyError, "JOURNAL_BINDING"):
+            s._offline_validate_journal(self.p, stale_journal)
+        with self.assertRaises(s.SafetyError):
+            s.validate_journal(self.p, stale_journal)
+        with self.assertRaises(s.SafetyError):
+            s._offline_validate_journal(legacy, stale_journal)
+
+    def test_v1_r2a_multiplicity_impact_and_manifest_rejection(self):
+        a, p = impact_binding_case()
+        bad = copy.deepcopy(p)
+        bad["resource_multiplicity"] = [dict(external_id="Q869-employee", identities=[])]
+        aa = dict(a, manifest_digest=s.digest(bad))
+        with self.assertRaisesRegex(s.SafetyError, "MULTIPLICITY_VIEW_MISMATCH"):
+            s.validate_availability_manifest_binding(aa, bad)
+        states = [{k: v for k, v in state.items() if k != "state_digest"}
+                  for state in p["availability_impact"]["states"]]
+        states[0]["resource_multiplicity"] = bad["resource_multiplicity"]
+        with self.assertRaisesRegex(s.SafetyError, "MULTIPLICITY_VIEW_MISMATCH"):
+            s.derive_availability_impact(p["week_start"], states)
+        for scenario in ("B06", "B11", "C08"):
+            r1 = managed_row("Resource", catalogue_resource_values(external_id="Q869-employee"))
+            r2 = managed_row("Resource", catalogue_resource_values(id=catalogue_id(2), external_id="Q869-employee"))
+            states = impact_state_path([("BASELINE", [r1, r2])], scenario=scenario)
+            with self.subTest(scenario=scenario), self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+                s.derive_availability_impact(p["week_start"], states)
+    
+    def test_v1_r2a_sqlite_null_behavior_is_not_sqlserver_authority(self):
+        import sqlite3
+        # Minimal SQLite demonstration only; actual ORM inventory is checked separately.
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE example (id INTEGER PRIMARY KEY, legacy TEXT UNIQUE)")
+            db.execute("INSERT INTO example VALUES (1, NULL)")
+            db.execute("INSERT INTO example VALUES (2, NULL)")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM example").fetchone()[0], 2)
+            db.execute("INSERT INTO example VALUES (3, 'Q869-run-01')")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO example VALUES (4, 'Q869-run-01')")
 
 
 if __name__ == "__main__":
