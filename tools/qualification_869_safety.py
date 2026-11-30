@@ -2620,6 +2620,319 @@ def validate_c08_scenario_cases(week_start, candidates):
     return [validate_c08_scenario_case(week_start, seen[key]) for key in mandatory]
 
 
+# C1b.2a-V2b.1: independent B06/B11 identity-slice specification. Neither
+# this inventory nor its neutral paths are approval/manifest documents.
+_B_IDENTITY_MATRIX = (
+    "B06_LOCAL_INACTIVE", "B06_ERP_INACTIVE", "B06_ACTIVE_NONMEMBER",
+    "B06_DELIVERY_CONTROLS", "B11_ORDINARY_OVERLAP", "B11_AMBIGUOUS_OVERLAP",
+    "B11_ORDINARY_DISJOINT", "B11_AMBIGUOUS_DISJOINT", "B11_OBSERVATION_FAULTS",
+    "DOMAIN_DUPLICATE_RESOURCE",
+)
+_B_IDENTITY_CASES = (
+    # Stable case, namespace, matrix row, fixture variant.
+    ("B06-LOCAL-INACTIVE", 1, 0, "LOCAL_INACTIVE"),
+    ("B06-ERP-INACTIVE", 2, 1, "ERP_INACTIVE"),
+    ("B06-ACTIVE-NONMEMBER", 3, 2, "ACTIVE_NONMEMBER"),
+    ("B06-CONTACT-VALID-RESOURCE-VALID", 4, 3, "VALID_VALID"),
+    ("B06-CONTACT-MISSING-RESOURCE-VALID", 5, 3, "MISSING_VALID"),
+    ("B06-CONTACT-VALID-RESOURCE-MISSING", 6, 3, "VALID_MISSING"),
+    ("B06-CONTACT-MISSING-RESOURCE-MISSING", 7, 3, "MISSING_MISSING"),
+    ("B06-NONAUTHORITATIVE-NAMESPACE", 8, 3, "NAMESPACE_CONTROL"),
+    ("B11-ORDINARY-OVERLAP", 9, 4, "ORDINARY_OVERLAP"),
+    ("B11-AMBIGUOUS-OVERLAP", 10, 5, "AMBIGUOUS_OVERLAP"),
+    ("B11-ORDINARY-DISJOINT", 11, 6, "ORDINARY_DISJOINT"),
+    ("B11-AMBIGUOUS-DISJOINT", 12, 7, "AMBIGUOUS_DISJOINT"),
+    ("B11-CONTRADICTORY-OBSERVATION", 13, 8, "CONTRADICTORY"),
+    ("B11-INCOMPLETE-OBSERVATION", 14, 8, "INCOMPLETE"),
+    ("B11-BRIDGING-OBSERVATION", 15, 8, "BRIDGING"),
+    ("B-DOMAIN-DUPLICATE-RESOURCE", 16, 9, "DOMAIN_DUPLICATE"),
+)
+_B_IDENTITY_BLOCKED = "B06_B11_CASE_TO_TIER_AUTHORITY_UNSPECIFIED"
+_B_IDENTITY_MODELS = frozenset({"Resource", "AppUser", "BusinessContact", "Project",
+                                 "Competency", "ResourceCompetency"})
+_B_IDENTITY_FAULTS = ("CONTRADICTORY", "INCOMPLETE", "BRIDGING")
+_B_IDENTITY_CURRENT_PRESERVATION = ("CURRENT_FACTS_UNCHANGED", "CURRENT_INDEX_UNCHANGED", "P5_UNCHANGED")
+
+
+def b06_b11_mandatory_case_specification():
+    """Independent runbook matrix and concrete obligations, not observed outcomes."""
+    require(set(row for _, _, row, _ in _B_IDENTITY_CASES) == set(range(len(_B_IDENTITY_MATRIX))) and
+            len({case for case, _, _, _ in _B_IDENTITY_CASES}) == len(_B_IDENTITY_CASES) and
+            len({ns for _, ns, _, _ in _B_IDENTITY_CASES}) == len(_B_IDENTITY_CASES),
+            "B_IDENTITY_SPECIFICATION_INCOMPLETE")
+    result = []
+    for case, _, row, variant in _B_IDENTITY_CASES:
+        scenario = "B06" if row < 4 else "B11" if row < 9 else None
+        evidence_class = ("DOMAIN_ONLY" if row == 9 else "FAULT_INJECTION" if row == 8
+                          else "SCHEMA_COMPATIBLE_SYNTHETIC")
+        obligations = []
+        if scenario == "B06":
+            obligations.extend(("COMPLETE_IDENTITY_CLOSURE", "EXACT_ERP_PRINCIPAL"))
+            if variant == "NAMESPACE_CONTROL":
+                obligations.extend(("NO_NONAUTHORITATIVE_EMPLOYEE_LINK", "CLOSURE_ONLY_BY_CANONICAL_RULES"))
+            else:
+                obligations.extend(("RETAIN_COMPETITOR_IN_CLOSURE", "AMBIGUITY_RETAINED",
+                                    "NO_UNSUPPORTED_CROSS_ROOT_EQUIVALENCE", "NO_UNPROVEN_RESOURCE_FALLBACK",
+                                    "NO_MANDATORY_FULFILLMENT_FROM_AMBIGUITY"))
+            if row < 3:
+                obligations.append("COMPETITOR_EXCLUDED_FROM_ELIGIBILITY")
+            else:
+                if variant.startswith("MISSING_"):
+                    obligations.extend(("MISSING_MANAGER_ADDRESS", "MANAGER_NOT_DELIVERABLE_WITHOUT_PROVEN_ADDRESS"))
+                else:
+                    obligations.append("VALID_INDEPENDENT_MANAGER_CONTACT_USABLE")
+                if variant.endswith("_MISSING") or variant == "NAMESPACE_CONTROL":
+                    obligations.append("ELIGIBLE_RESOURCE_A_MISSING_ADDRESS")
+                    if variant != "NAMESPACE_CONTROL":
+                        obligations.append("MANDATORY_MISSING_ADDRESS_BLOCKER")
+        elif evidence_class == "SCHEMA_COMPATIBLE_SYNTHETIC":
+            obligations.extend(_B_IDENTITY_CURRENT_PRESERVATION)
+            if variant.endswith("OVERLAP"):
+                obligations.extend(("COMPLETE_COMPONENT_CORROBORATION", "NO_COMPOSITION_EXTENSION"))
+                if variant == "ORDINARY_OVERLAP":
+                    obligations.extend(("IDENTITY_DEDUPLICATION", "TO_PRIORITY"))
+            else:
+                obligations.extend(("EXACT_DISJOINT_CLOSURE", "COMPOSITION_ONLY_EVIDENCE"))
+            if variant.startswith("AMBIGUOUS_"):
+                obligations.extend(("AMBIGUITY_RETAINED", "NO_UNSUPPORTED_CROSS_ROOT_EQUIVALENCE",
+                                    "NO_WIDENING_CURRENT_AUTHORITY"))
+                if variant.endswith("DISJOINT"):
+                    obligations.extend(("NONELIGIBLE_COMPETITOR_RETAINED", "AUTHENTICATED_ADDRESS_AUTHORITY"))
+            else:
+                obligations.append("ORDINARY_COMPONENT")
+        elif evidence_class == "FAULT_INJECTION":
+            obligations.extend((variant + "_OBSERVATION", "REJECT_WITHOUT_RESULT", "NO_REPAIR",
+                                "NO_WIDENING_CURRENT_AUTHORITY", "VERIFY_RELEASE"))
+            obligations.extend(_B_IDENTITY_CURRENT_PRESERVATION)
+        else:
+            obligations.extend(("DISTINCT_DOMAIN_RESOURCE_IDENTITIES", "DUPLICATE_EMPLOYEE_KEY_AMBIGUITY",
+                                "CORRESPONDING_PHYSICAL_OWNERSHIP_REJECTED"))
+        result.append(dict(case_id=case, matrix_row=_B_IDENTITY_MATRIX[row], scenario=scenario,
+                           variant=variant, evidence_class=evidence_class,
+                           obligation_source="RUNBOOK_B06_B11_MANDATORY_ACCEPTANCE_MATRIX",
+                           obligations=obligations, tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+                           reason=_B_IDENTITY_BLOCKED))
+    return result
+
+
+def _b_identity_row(model, values, references=()):
+    require(model in _B_IDENTITY_MODELS and model in REVIEWED_PROFILES, "B_IDENTITY_PROFILE_NOT_REVIEWED")
+    return dict(identity=derived_identity(model, values), values=values,
+                alternate_keys=derived_alternate_keys(model, values),
+                collision_keys=derived_collision_keys(model, values), references=list(references),
+                expected_row_digest=managed_row_digest(model, values))
+
+
+def _b_identity_reference(column, parent):
+    return dict(column=column, target_column="id", kind="PHYSICAL", identity=parent["identity"])
+
+
+def _b_identity_uuid(namespace, slot):
+    return f"86910000-0000-4000-8000-{namespace:02d}{slot:010d}"
+
+
+def _b_identity_component(namespace, offset, *, ambiguous, competitor=(True, True, False),
+                          manager_missing=False, resource_missing=False, nonauthoritative=False,
+                          eligible=True):
+    """Independently controlled row definitions; never inspect candidate facts."""
+    prefix = f"Q869-B{namespace:02d}-{offset:02d}"
+    stamp = "2030-01-01T00:00:00Z"
+    key_a, key_b = prefix + "-A", prefix + "-B"
+
+    def resource(slot, key, active, erp_active, missing):
+        return _b_identity_row("Resource", dict(id=_b_identity_uuid(namespace, offset + slot),
+            external_id=key, name=key, email=None if missing else key + "@example.invalid",
+            residence_city=None, coordinator_contact_id=None, resource_class=None, competencies=None,
+            note=None, active=active, erp_status=None, erp_active=erp_active,
+            erp_department_description=None, erp_department_code=None, erp_employee_class=None,
+            erp_supervisor_external_id=None, erp_phone=None, erp_branch_code=None, erp_contact_id=None,
+            sort_order=0, created_at=stamp, updated_at=stamp))
+
+    a = resource(1, key_a, True, True, resource_missing)
+    b = resource(2, key_b, competitor[0], competitor[1], False) if ambiguous or nonauthoritative else None
+    contact = _b_identity_row("BusinessContact", dict(id=_b_identity_uuid(namespace, offset + 3),
+        display_name=prefix + "-contact", email=None if manager_missing else prefix + "-manager" + "@example.invalid",
+        phone=None, active=True, source="LOCAL", external_system="ACUMATICA" if nonauthoritative else "RESOURCEPLANNER",
+        external_entity="EMPLOYEE", external_id=key_b if b is not None else key_a,
+        version=1, created_at=stamp, updated_at=stamp))
+    user = _b_identity_row("AppUser", dict(id=_b_identity_uuid(namespace, offset + 4),
+        issuer=prefix + "-issuer", subject=prefix + "-subject", display_name=prefix + "-user",
+        email=prefix + "-local" + "@example.invalid", employee_external_id=key_a, erp_user_id=None,
+        business_contact_id=contact["values"]["id"], roles_json="[]", active=True,
+        created_at=stamp, updated_at=stamp), [_b_identity_reference("business_contact_id", contact)])
+    project = _b_identity_row("Project", dict(id=_b_identity_uuid(namespace, offset + 5),
+        erp_external_id=None, number=prefix + "-project", name=prefix + "-project", client=None,
+        project_manager_external_id=key_a, project_manager_name=None, project_manager_contact_id=None,
+        operational_responsible_override_contact_id=None, operational_responsible_override_version=1,
+        co_managers_version=1, status="active", created_at=stamp, updated_at=stamp))
+    return dict(a=a, b=b, contact=contact, user=user, project=project,
+                members=([a] if eligible else []) + ([b] if b is not None and competitor[2] else []),
+                authenticated_email=prefix + "-authenticated" + "@example.invalid")
+
+
+def _b_identity_facts(component):
+    # Observation *inputs* for fault descriptions, not a closure/outcome oracle.
+    return dict(resources=[dict(resource_id=r["values"]["id"], employee_external_id=r["values"]["external_id"])
+                           for r in (component["a"], component["b"]) if r is not None],
+                contacts=[dict(contact_id=component["contact"]["values"]["id"],
+                    **{k: component["contact"]["values"][k] for k in
+                       ("external_system", "external_entity", "external_id")})],
+                users=[dict(user_id=component["user"]["values"]["id"],
+                    **{k: component["user"]["values"][k] for k in
+                       ("employee_external_id", "business_contact_id")})])
+
+
+def _b_identity_path(case_id, scenario, roots, dependents, generator, fault):
+    """Explicit dependency-ordered fixture/read/cleanup images, never a writer path."""
+    complete = roots + dependents
+    stages = [("BASELINE", "NONE", []), ("SETUP", "ADD_ROOTS", roots),
+              ("SETUP", "ADD_DEPENDENTS", complete), ("READ", "CURRENT_ACQUISITION", complete)]
+    if generator is not None:
+        stages.append(("READ", "INJECT_GENERATOR_OBSERVATION" if fault else "GENERATOR_CAPTURE", complete))
+    stages.extend((("CLEANUP", "REMOVE_DEPENDENTS", roots), ("CLEANUP", "REMOVE_ROOTS", [])))
+    states, transitions = [], []
+    previous = {}
+    for ordinal, (stage, operation, rows) in enumerate(stages):
+        graph, _, _ = reconcile_managed_graph(rows) if rows else ({}, (), {})
+        require(all(model in _B_IDENTITY_MODELS for model, _, _ in graph.values()), "B_IDENTITY_PROFILE_NOT_REVIEWED")
+
+        def lookup(model, value):
+            key = row_key(dict(model=model, key={MODELS[model][1][0]: value}))
+            require(key in graph, "UNOWNED_REFERENCE")
+            return graph[key][1]
+
+        for model, values, _ in graph.values():
+            validate_model_profile(model, values, lookup, scenarios=(scenario,))
+        images = {key: row for key, (_, _, row) in graph.items()}
+        state = dict(identity=dict(case_id=case_id, stage=stage, ordinal=ordinal),
+                     rows=[images[key] for key in sorted(images)], resource_multiplicity=[])
+        state["state_digest"] = digest(state)
+        if states:
+            changes = []
+            for key in sorted(previous.keys() | images.keys()):
+                old, new = previous.get(key), images.get(key)
+                if old != new:
+                    require(old is None or new is None, "B_IDENTITY_WRITER_DEFERRED")
+                    changes.append(dict(identity=(new if new is not None else old)["identity"],
+                        before_digest=None if old is None else old["expected_row_digest"],
+                        after_digest=None if new is None else new["expected_row_digest"]))
+            transitions.append(dict(before_digest=states[-1]["state_digest"], after_digest=state["state_digest"],
+                                    operation=operation, changes=changes))
+        states.append(state)
+        previous = images
+    return dict(states=states, transitions=transitions)
+
+
+def compile_b06_b11_scenario_case(case_id):
+    """Compile the bounded identity slice, not a complete operational fixture or outcome."""
+    specs = b06_b11_mandatory_case_specification()
+    require(type(case_id) is str and case_id in {x["case_id"] for x in specs}, "B_IDENTITY_CASE_IDENTITY")
+    spec = next(x for x in specs if x["case_id"] == case_id)
+    namespace = next(ns for key, ns, _, _ in _B_IDENTITY_CASES if key == case_id)
+    variant, scenario = spec["variant"], spec["scenario"]
+    if spec["evidence_class"] == "DOMAIN_ONLY":
+        key = f"Q869-B{namespace:02d}-duplicate"
+        return dict(spec, fixture=None, fault=None, domain_input=dict(resources=[
+            dict(resource_id=_b_identity_uuid(namespace, slot), employee_external_id=key) for slot in (1, 2)]))
+    competitor = {"LOCAL_INACTIVE": (False, True, True), "ERP_INACTIVE": (True, False, True)}.get(
+        variant, (True, True, False))
+    current = _b_identity_component(namespace, 0,
+        ambiguous=(scenario == "B06" and variant != "NAMESPACE_CONTROL") or variant == "AMBIGUOUS_OVERLAP",
+        competitor=competitor, manager_missing=variant.startswith("MISSING_"),
+        resource_missing=variant.endswith("_MISSING") or variant == "NAMESPACE_CONTROL",
+        nonauthoritative=variant == "NAMESPACE_CONTROL")
+    disjoint = variant in ("ORDINARY_DISJOINT", "AMBIGUOUS_DISJOINT", "BRIDGING")
+    separate = (_b_identity_component(namespace, 10, ambiguous=variant == "AMBIGUOUS_DISJOINT",
+                                      competitor=(False, True, False), eligible=False) if disjoint else None)
+    generator_component = separate if disjoint else current if scenario == "B11" else None
+    generator = None
+    if generator_component is not None:
+        user = generator_component["user"]["values"]
+        generator = dict(local_user_id=user["id"], issuer=user["issuer"], subject=user["subject"],
+                         email=generator_component["authenticated_email"], display_name=user["display_name"],
+                         employee_external_id=user["employee_external_id"], roles=[], permissions=[], auth_mode="oidc",
+                         authority="SYNTHETIC_TRUSTED_PRINCIPAL_INPUT")
+    fault = None
+    if variant in _B_IDENTITY_FAULTS:
+        facts = _b_identity_facts(generator_component)
+        if variant == "CONTRADICTORY":
+            facts["users"][0]["business_contact_id"] = None
+        elif variant == "INCOMPLETE":
+            facts["contacts"] = []
+        else:
+            for kind, entries in _b_identity_facts(current).items():
+                facts[kind].extend(entries)
+        for kind, identity_key in (("resources", "resource_id"), ("contacts", "contact_id"), ("users", "user_id")):
+            facts[kind].sort(key=lambda row: row[identity_key])
+        fault = dict(boundary="communication_generator_capture.read_recipient_identity_evidence",
+                     operation=variant, observation=facts, persisted_mutation=False)
+    stamp = "2030-01-01T00:00:00Z"
+    competency = _b_identity_row("Competency", dict(id=_b_identity_uuid(namespace, 90),
+        name=f"Q869-B{namespace:02d}-bound-competency", description=None, active=True, sort_order=0,
+        resource_class_code=None, resource_class_version=1, created_at=stamp, updated_at=stamp))
+    roots, dependents = [competency], []
+    for component in (current, separate):
+        if component is None:
+            continue
+        roots.extend(r for r in (component["a"], component["b"], component["contact"], component["project"]) if r is not None)
+        dependents.append(component["user"])
+        for member in component["members"]:
+            dependents.append(_b_identity_row("ResourceCompetency",
+                dict(resource_id=member["values"]["id"], competency_id=competency["values"]["id"]),
+                [_b_identity_reference("resource_id", member), _b_identity_reference("competency_id", competency)]))
+    project = current["project"]["values"]
+    read_inputs = dict(scope="IDENTITY_SLICE_ONLY", current_project_ids=[project["id"]],
+        erp_principals=[dict(project_id=project["id"], employee_external_id=project["project_manager_external_id"])],
+        bound_competency_id=competency["values"]["id"], generator=generator,
+        # The disjoint fixture's project is outside the originating projection;
+        # its ERP principal must never be added to current acquisition authority.
+        excluded_project_ids=[] if separate is None else [separate["project"]["values"]["id"]])
+    fixture = dict(read_inputs=read_inputs, **_b_identity_path(case_id, scenario, roots, dependents, generator, fault))
+    return json.loads(canonical(dict(spec, fixture=fixture, fault=fault, domain_input=None)))
+
+
+def _b_identity_check_case(candidate):
+    fields(candidate, "case_id matrix_row scenario variant evidence_class obligation_source obligations tier disposition "
+                      "physical_status reason fixture fault domain_input")
+    require(type(candidate["case_id"]) is str, "B_IDENTITY_CASE_IDENTITY")
+    require(candidate["tier"] is None, "B_IDENTITY_TIER_UNAUTHORIZED")
+    require(candidate["disposition"] == "BLOCKED" and candidate["physical_status"] == "NOT_RUN" and
+            candidate["reason"] == _B_IDENTITY_BLOCKED, "B_IDENTITY_CASE_NOT_AUTHORIZED")
+
+
+def validate_b06_b11_scenario_case(candidate):
+    """Require exact independent case images, read inputs and obligations."""
+    _b_identity_check_case(candidate)
+    expected = compile_b06_b11_scenario_case(candidate["case_id"])
+    for name in ("matrix_row", "scenario", "variant", "evidence_class", "obligation_source", "obligations"):
+        require(canonical(candidate[name]) == canonical(expected[name]), "B_IDENTITY_SPECIFICATION_MISMATCH")
+    for name in ("fault", "domain_input"):
+        require(canonical(candidate[name]) == canonical(expected[name]), "B_IDENTITY_EVIDENCE_MISMATCH")
+    if expected["fixture"] is None:
+        require(candidate["fixture"] is None, "B_IDENTITY_EVIDENCE_MISMATCH")
+    else:
+        fields(candidate["fixture"], "read_inputs states transitions")
+        for name, code in (("read_inputs", "B_IDENTITY_READ_INPUT_MISMATCH"),
+                           ("states", "B_IDENTITY_REQUIRED_IMAGE_MISMATCH"),
+                           ("transitions", "B_IDENTITY_TRANSITION_MISMATCH")):
+            require(canonical(candidate["fixture"][name]) == canonical(expected["fixture"][name]), code)
+    return {k: expected[k] for k in ("case_id", "evidence_class", "tier", "disposition", "physical_status", "reason")}
+
+
+def validate_b06_b11_scenario_cases(candidates):
+    """Every independent mandatory case exactly once; no self-confirming inventory."""
+    require(type(candidates) is list, "B_IDENTITY_CASE_INVENTORY")
+    mandatory = [spec["case_id"] for spec in b06_b11_mandatory_case_specification()]
+    seen = {}
+    for candidate in candidates:
+        _b_identity_check_case(candidate)
+        key = candidate["case_id"]
+        require(key in mandatory and key not in seen, "B_IDENTITY_CASE_INVENTORY")
+        seen[key] = candidate
+    require(set(seen) == set(mandatory), "B_IDENTITY_CASE_INVENTORY")
+    return [validate_b06_b11_scenario_case(seen[key]) for key in mandatory]
+
+
 def _availability_known_shape_gaps(impact, pair):
     if pair[0] != "C08":
         return []

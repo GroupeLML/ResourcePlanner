@@ -2456,5 +2456,377 @@ class C08ScenarioCompilerTests(unittest.TestCase):
             s.validate_plan(a, p)
 
 
+class B06B11ScenarioCompilerTests(unittest.TestCase):
+    MATRIX = {
+        "B06_LOCAL_INACTIVE": ["B06-LOCAL-INACTIVE"],
+        "B06_ERP_INACTIVE": ["B06-ERP-INACTIVE"],
+        "B06_ACTIVE_NONMEMBER": ["B06-ACTIVE-NONMEMBER"],
+        "B06_DELIVERY_CONTROLS": ["B06-CONTACT-VALID-RESOURCE-VALID", "B06-CONTACT-MISSING-RESOURCE-VALID",
+            "B06-CONTACT-VALID-RESOURCE-MISSING", "B06-CONTACT-MISSING-RESOURCE-MISSING",
+            "B06-NONAUTHORITATIVE-NAMESPACE"],
+        "B11_ORDINARY_OVERLAP": ["B11-ORDINARY-OVERLAP"],
+        "B11_AMBIGUOUS_OVERLAP": ["B11-AMBIGUOUS-OVERLAP"],
+        "B11_ORDINARY_DISJOINT": ["B11-ORDINARY-DISJOINT"],
+        "B11_AMBIGUOUS_DISJOINT": ["B11-AMBIGUOUS-DISJOINT"],
+        "B11_OBSERVATION_FAULTS": ["B11-CONTRADICTORY-OBSERVATION", "B11-INCOMPLETE-OBSERVATION",
+                                   "B11-BRIDGING-OBSERVATION"],
+        "DOMAIN_DUPLICATE_RESOURCE": ["B-DOMAIN-DUPLICATE-RESOURCE"],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = {key: s.compile_b06_b11_scenario_case(key) for keys in cls.MATRIX.values() for key in keys}
+
+    def candidate(self, key):
+        return copy.deepcopy(self.cases[key])
+
+    def row(self, case, model, slot):
+        return next(row for row in case["fixture"]["states"][2]["rows"]
+                    if row["identity"]["model"] == model and row["values"]["id"].endswith(f"{slot:010d}"))
+
+    def members(self, case):
+        return {row["values"]["resource_id"] for row in case["fixture"]["states"][2]["rows"]
+                if row["identity"]["model"] == "ResourceCompetency"}
+
+    def test_v2b1_complete_matrix_and_distinct_variants(self):
+        specs = s.b06_b11_mandatory_case_specification()
+        actual = {}
+        for spec in specs:
+            actual.setdefault(spec["matrix_row"], []).append(spec["case_id"])
+            self.assertEqual(spec["obligation_source"], "RUNBOOK_B06_B11_MANDATORY_ACCEPTANCE_MATRIX")
+            self.assertTrue(spec["obligations"])
+        self.assertEqual(actual, self.MATRIX)
+        self.assertEqual(len(specs), 16)
+        results = s.validate_b06_b11_scenario_cases(list(reversed(list(self.cases.values()))))
+        self.assertEqual([x["case_id"] for x in results], list(self.cases))
+        self.assertEqual([x["evidence_class"] for x in results].count("SCHEMA_COMPATIBLE_SYNTHETIC"), 12)
+        self.assertEqual([x["evidence_class"] for x in results].count("FAULT_INJECTION"), 3)
+        self.assertEqual([x["evidence_class"] for x in results].count("DOMAIN_ONLY"), 1)
+        self.assertTrue(all(x["tier"] is None and x["disposition"] == "BLOCKED" and
+            x["physical_status"] == "NOT_RUN" and x["reason"] == "B06_B11_CASE_TO_TIER_AUTHORITY_UNSPECIFIED"
+            for x in results))
+
+    def test_v2b1_missing_duplicate_substituted_and_unexpected_cases(self):
+        complete = list(self.cases.values())
+        for key in self.cases:
+            with self.subTest(missing=key), self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_CASE_INVENTORY"):
+                s.validate_b06_b11_scenario_cases([c for c in complete if c["case_id"] != key])
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_CASE_INVENTORY"):
+            s.validate_b06_b11_scenario_cases(complete + [complete[0]])
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_CASE_INVENTORY"):
+            s.validate_b06_b11_scenario_cases(complete[:-1] + [dict(complete[-1], case_id="B-UNKNOWN")])
+        substitute = dict(complete[1], case_id=complete[0]["case_id"])
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_SPECIFICATION_MISMATCH"):
+            s.validate_b06_b11_scenario_cases([substitute] + complete[1:])
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_SPECIFICATION_MISMATCH"):
+            s.validate_b06_b11_scenario_case(dict(complete[0], obligations=[]))
+        bad = dict(complete[0], fixture=complete[1]["fixture"])
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_READ_INPUT_MISMATCH"):
+            s.validate_b06_b11_scenario_case(bad)
+
+    def test_v2b1_distinct_physical_bridge_and_competitor_eligibility_inputs(self):
+        for key, flags, member in (("B06-LOCAL-INACTIVE", (False, True), True),
+            ("B06-ERP-INACTIVE", (True, False), True), ("B06-ACTIVE-NONMEMBER", (True, True), False)):
+            with self.subTest(case=key):
+                case = self.cases[key]
+                a, b = (self.row(case, "Resource", i) for i in (1, 2))
+                u, c, p = (self.row(case, model, slot) for model, slot in
+                           (("AppUser", 4), ("BusinessContact", 3), ("Project", 5)))
+                av, bv, uv, cv, pv = (r["values"] for r in (a, b, u, c, p))
+                self.assertNotEqual(av["external_id"], bv["external_id"])
+                self.assertEqual((bv["active"], bv["erp_active"]), flags)
+                self.assertEqual((av["active"], av["erp_active"]), (True, True))
+                self.assertIn(av["id"], self.members(case))
+                self.assertEqual(bv["id"] in self.members(case), member)
+                self.assertEqual(uv["employee_external_id"], av["external_id"])
+                self.assertEqual(uv["business_contact_id"], cv["id"])
+                self.assertEqual((cv["external_system"], cv["external_entity"], cv["external_id"]),
+                                 ("RESOURCEPLANNER", "EMPLOYEE", bv["external_id"]))
+                self.assertEqual(pv["project_manager_external_id"], av["external_id"])
+                self.assertEqual(u["references"], [ref("business_contact_id", c)])
+                for row in (a, b):
+                    self.assertEqual(row["alternate_keys"], [{"external_id": row["values"]["external_id"]}])
+                    self.assertEqual(row["collision_keys"], [])
+                self.assertEqual(case["fixture"]["read_inputs"]["erp_principals"],
+                    [{"project_id": pv["id"], "employee_external_id": av["external_id"]}])
+                self.assertTrue({"RETAIN_COMPETITOR_IN_CLOSURE", "AMBIGUITY_RETAINED",
+                    "NO_UNSUPPORTED_CROSS_ROOT_EQUIVALENCE", "COMPETITOR_EXCLUDED_FROM_ELIGIBILITY"}
+                    <= set(case["obligations"]))
+
+    def test_v2b1_delivery_controls_and_missing_address_obligations(self):
+        for manager in ("VALID", "MISSING"):
+            for resource in ("VALID", "MISSING"):
+                key = f"B06-CONTACT-{manager}-RESOURCE-{resource}"
+                with self.subTest(case=key):
+                    case = self.cases[key]
+                    a, c = (self.row(case, model, slot)["values"] for model, slot in (("Resource", 1), ("BusinessContact", 3)))
+                    self.assertEqual(c["email"] is None, manager == "MISSING")
+                    self.assertEqual(a["email"] is None, resource == "MISSING")
+                    self.assertIn(a["id"], self.members(case))
+                    obligations = set(case["obligations"])
+                    self.assertTrue({"NO_UNPROVEN_RESOURCE_FALLBACK", "NO_MANDATORY_FULFILLMENT_FROM_AMBIGUITY"} <= obligations)
+                    self.assertIn("VALID_INDEPENDENT_MANAGER_CONTACT_USABLE" if manager == "VALID" else
+                                  "MANAGER_NOT_DELIVERABLE_WITHOUT_PROVEN_ADDRESS", obligations)
+                    self.assertEqual("MANDATORY_MISSING_ADDRESS_BLOCKER" in obligations, resource == "MISSING")
+        case = self.cases["B06-NONAUTHORITATIVE-NAMESPACE"]
+        c, b = (self.row(case, model, slot)["values"] for model, slot in (("BusinessContact", 3), ("Resource", 2)))
+        self.assertEqual((c["external_system"], c["external_entity"], c["external_id"]),
+                         ("ACUMATICA", "EMPLOYEE", b["external_id"]))
+        self.assertNotIn(b["id"], self.members(case))
+        self.assertTrue({"NO_NONAUTHORITATIVE_EMPLOYEE_LINK", "CLOSURE_ONLY_BY_CANONICAL_RULES"} <= set(case["obligations"]))
+        self.assertNotIn("AMBIGUITY_RETAINED", case["obligations"])
+
+    def test_v2b1_overlap_disjoint_and_current_preservation_obligations(self):
+        for variant in ("ORDINARY-OVERLAP", "AMBIGUOUS-OVERLAP", "ORDINARY-DISJOINT", "AMBIGUOUS-DISJOINT"):
+            with self.subTest(variant=variant):
+                case = self.cases["B11-" + variant]
+                inputs = case["fixture"]["read_inputs"]
+                disjoint = variant.endswith("DISJOINT")
+                ambiguous = variant.startswith("AMBIGUOUS")
+                offset = 10 if disjoint else 0
+                u, c, a = (self.row(case, model, offset + slot)["values"] for model, slot in
+                           (("AppUser", 4), ("BusinessContact", 3), ("Resource", 1)))
+                self.assertEqual(u["business_contact_id"], c["id"])
+                self.assertEqual(u["employee_external_id"], a["external_id"])
+                self.assertEqual(inputs["generator"]["local_user_id"], u["id"])
+                self.assertEqual((inputs["generator"]["issuer"], inputs["generator"]["subject"]), (u["issuer"], u["subject"]))
+                self.assertNotEqual(inputs["generator"]["email"], u["email"])
+                self.assertEqual(inputs["generator"]["roles"], [])
+                current_project = self.row(case, "Project", 5)["values"]
+                self.assertEqual(inputs["current_project_ids"], [current_project["id"]])
+                self.assertEqual(inputs["erp_principals"], [{"project_id": current_project["id"],
+                    "employee_external_id": current_project["project_manager_external_id"]}])
+                obligations = set(case["obligations"])
+                self.assertTrue({"CURRENT_FACTS_UNCHANGED", "CURRENT_INDEX_UNCHANGED", "P5_UNCHANGED"} <= obligations)
+                if disjoint:
+                    separate_project = self.row(case, "Project", 15)["values"]
+                    self.assertEqual(inputs["excluded_project_ids"], [separate_project["id"]])
+                    self.assertEqual(separate_project["project_manager_external_id"], a["external_id"])
+                    self.assertNotIn(a["id"], self.members(case))
+                    self.assertTrue({"EXACT_DISJOINT_CLOSURE", "COMPOSITION_ONLY_EVIDENCE"} <= obligations)
+                else:
+                    self.assertEqual(inputs["excluded_project_ids"], [])
+                    self.assertTrue({"COMPLETE_COMPONENT_CORROBORATION", "NO_COMPOSITION_EXTENSION"} <= obligations)
+                if ambiguous:
+                    b = self.row(case, "Resource", offset + 2)["values"]
+                    self.assertNotEqual(a["external_id"], b["external_id"])
+                    self.assertEqual(c["external_id"], b["external_id"])
+                    self.assertIn("NO_UNSUPPORTED_CROSS_ROOT_EQUIVALENCE", obligations)
+                    if disjoint:
+                        self.assertFalse(b["active"])
+                        self.assertNotIn(b["id"], self.members(case))
+                        self.assertIn("AUTHENTICATED_ADDRESS_AUTHORITY", obligations)
+                else:
+                    self.assertEqual(c["external_id"], a["external_id"])
+                    self.assertIn("ORDINARY_COMPONENT", obligations)
+                    if not disjoint:
+                        self.assertTrue({"IDENTITY_DEDUPLICATION", "TO_PRIORITY"} <= obligations)
+
+    def test_v2b1_fault_observations_and_domain_only_duplicate(self):
+        for variant in ("CONTRADICTORY", "INCOMPLETE", "BRIDGING"):
+            case = self.cases[f"B11-{variant}-OBSERVATION"]
+            fault = case["fault"]
+            self.assertEqual(case["evidence_class"], "FAULT_INJECTION")
+            self.assertEqual(fault["operation"], variant)
+            self.assertEqual(fault["boundary"], "communication_generator_capture.read_recipient_identity_evidence")
+            self.assertFalse(fault["persisted_mutation"])
+            self.assertIsNone(case["domain_input"])
+            self.assertTrue({"REJECT_WITHOUT_RESULT", "NO_REPAIR", "NO_WIDENING_CURRENT_AUTHORITY", "VERIFY_RELEASE"} <= set(case["obligations"]))
+            self.assertEqual(case["fixture"]["transitions"][3]["operation"], "INJECT_GENERATOR_OBSERVATION")
+            self.assertEqual(case["fixture"]["transitions"][3]["changes"], [])
+            obs = fault["observation"]
+            if variant == "CONTRADICTORY":
+                self.assertIsNone(obs["users"][0]["business_contact_id"])
+                self.assertIsNotNone(self.row(case, "AppUser", 4)["values"]["business_contact_id"])
+            elif variant == "INCOMPLETE":
+                self.assertEqual(obs["contacts"], [])
+                self.assertIsNotNone(self.row(case, "BusinessContact", 3))
+            else:
+                self.assertEqual([u["user_id"] for u in obs["users"]],
+                                 [self.row(case, "AppUser", slot)["values"]["id"] for slot in (4, 14)])
+        domain = self.cases["B-DOMAIN-DUPLICATE-RESOURCE"]
+        self.assertEqual(domain["evidence_class"], "DOMAIN_ONLY")
+        self.assertIsNone(domain["fixture"])
+        self.assertIsNone(domain["fault"])
+        self.assertIsNone(domain["scenario"])
+        a, b = domain["domain_input"]["resources"]
+        self.assertNotEqual(a["resource_id"], b["resource_id"])
+        self.assertEqual(a["employee_external_id"], b["employee_external_id"])
+        rows = [managed_row("Resource", catalogue_resource_values(id=f["resource_id"],
+            external_id=f["employee_external_id"])) for f in (a, b)]
+        with self.assertRaisesRegex(s.SafetyError, "ALTERNATE_COLLISION"):
+            s.reconcile_managed_graph(rows)
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_EVIDENCE_MISMATCH"):
+            s.validate_b06_b11_scenario_case(dict(domain, fixture=self.cases["B06-LOCAL-INACTIVE"]["fixture"]))
+        fault = self.candidate("B11-CONTRADICTORY-OBSERVATION")
+        fault["fault"] = None
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_EVIDENCE_MISMATCH"):
+            s.validate_b06_b11_scenario_case(fault)
+        fault = self.candidate("B11-INCOMPLETE-OBSERVATION")
+        fault["evidence_class"] = "SCHEMA_COMPATIBLE_SYNTHETIC"
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_SPECIFICATION_MISMATCH"):
+            s.validate_b06_b11_scenario_case(fault)
+
+    def test_v2b1_exact_path_images_and_read_only_edges(self):
+        for case in self.cases.values():
+            if case["fixture"] is None:
+                continue
+            with self.subTest(case=case["case_id"]):
+                states, edges = case["fixture"]["states"], case["fixture"]["transitions"]
+                ops = ["ADD_ROOTS", "ADD_DEPENDENTS", "CURRENT_ACQUISITION"]
+                if case["scenario"] == "B11":
+                    ops.append("INJECT_GENERATOR_OBSERVATION" if case["fault"] else "GENERATOR_CAPTURE")
+                self.assertEqual([edge["operation"] for edge in edges], ops + ["REMOVE_DEPENDENTS", "REMOVE_ROOTS"])
+                self.assertEqual(states[0]["rows"], [])
+                self.assertEqual(states[-1]["rows"], [])
+                self.assertEqual(states[1]["rows"], states[-2]["rows"])
+                for n, state in enumerate(states):
+                    self.assertEqual(state["identity"]["ordinal"], n)
+                    self.assertEqual(state["identity"]["case_id"], case["case_id"])
+                    self.assertEqual(state["resource_multiplicity"], [])
+                    self.assertEqual(state["state_digest"], s.digest({k: v for k, v in state.items() if k != "state_digest"}))
+                    if state["rows"]:
+                        s.reconcile_managed_graph(state["rows"])
+                    for row in state["rows"]:
+                        self.assertEqual(row["expected_row_digest"], s.managed_row_digest(row["identity"]["model"], row["values"]))
+                for n, edge in enumerate(edges):
+                    self.assertEqual((edge["before_digest"], edge["after_digest"]),
+                                     (states[n]["state_digest"], states[n+1]["state_digest"]))
+                    if edge["operation"] in ("CURRENT_ACQUISITION", "GENERATOR_CAPTURE", "INJECT_GENERATOR_OBSERVATION"):
+                        self.assertEqual(edge["changes"], [])
+                        self.assertEqual(states[n]["rows"], states[n+1]["rows"])
+                    else:
+                        self.assertTrue(edge["changes"])
+                        self.assertTrue(all((c["before_digest"] is None) != (c["after_digest"] is None) for c in edge["changes"]))
+
+    def test_v2b1_missing_and_altered_images_references_and_transitions(self):
+        key = "B06-ACTIVE-NONMEMBER"
+        for model in ("Resource", "AppUser", "BusinessContact", "Project", "ResourceCompetency"):
+            case = self.candidate(key)
+            rows = case["fixture"]["states"][2]["rows"]
+            rows.remove(next(r for r in rows if r["identity"]["model"] == model))
+            with self.subTest(model=model), self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_REQUIRED_IMAGE_MISMATCH"):
+                s.validate_b06_b11_scenario_case(case)
+        for model, field in (("Resource", "external_id"), ("AppUser", "business_contact_id"),
+                             ("BusinessContact", "external_id"), ("Project", "project_manager_external_id")):
+            case = self.candidate(key)
+            row = next(r for r in case["fixture"]["states"][2]["rows"] if r["identity"]["model"] == model)
+            row["values"][field] = None
+            with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_REQUIRED_IMAGE_MISMATCH"):
+                s.validate_b06_b11_scenario_case(case)
+        for change in (lambda f: f["states"].pop(1), lambda f: f["states"][2]["rows"][0].update(expected_row_digest="0"*64),
+                       lambda f: f["states"][2].update(resource_multiplicity=[{"external_id": "Q869-duplicate"}]),
+                       lambda f: next(r for r in f["states"][2]["rows"] if r["identity"]["model"] == "AppUser")["references"].clear()):
+            case = self.candidate(key)
+            change(case["fixture"])
+            with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_REQUIRED_IMAGE_MISMATCH"):
+                s.validate_b06_b11_scenario_case(case)
+        for change in (lambda t: t.pop(0), lambda t: t[2].update(operation="WRITER"),
+                       lambda t: t[0]["changes"][0].update(after_digest="0"*64)):
+            case = self.candidate(key)
+            change(case["fixture"]["transitions"])
+            with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_TRANSITION_MISMATCH"):
+                s.validate_b06_b11_scenario_case(case)
+        case = self.candidate(key)
+        case["fixture"]["read_inputs"]["erp_principals"] = []
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_READ_INPUT_MISMATCH"):
+            s.validate_b06_b11_scenario_case(case)
+
+    def test_v2b1_independent_positive_and_self_consistent_missing_competitor(self):
+        # Build a complete case independently, using only accepted row/hash helpers.
+        # The same path with competitor B omitted remains structurally valid but
+        # cannot satisfy independent mandatory closure input completeness.
+        stamp = "2030-01-01T00:00:00Z"
+        pfx = "Q869-B03-00"
+        def uid(slot):
+            return f"86910000-0000-4000-8000-03{slot:010d}"
+        def resource(slot, key):
+            return managed_row("Resource", catalogue_resource_values(id=uid(slot), external_id=key, name=key,
+                email=key+"@example.invalid", active=True, erp_active=True, created_at=stamp, updated_at=stamp))
+        a, b = resource(1, pfx+"-A"), resource(2, pfx+"-B")
+        c = managed_row("BusinessContact", contact_values(id=uid(3), display_name=pfx+"-contact",
+            email=pfx+"-manager" + "@example.invalid", external_system="RESOURCEPLANNER", external_entity="EMPLOYEE",
+            external_id=pfx+"-B", created_at=stamp, updated_at=stamp))
+        u = managed_row("AppUser", user_values(id=uid(4), issuer=pfx+"-issuer", subject=pfx+"-subject",
+            display_name=pfx+"-user", email=pfx+"-local" + "@example.invalid", employee_external_id=pfx+"-A",
+            business_contact_id=uid(3), created_at=stamp, updated_at=stamp), [ref("business_contact_id", c)])
+        p = managed_row("Project", dict(project_values(), id=uid(5), number=pfx+"-project", name=pfx+"-project",
+            project_manager_external_id=pfx+"-A", created_at=stamp, updated_at=stamp))
+        k = managed_row("Competency", dict(id=uid(90), name="Q869-B03-bound-competency", description=None,
+            active=True, sort_order=0, resource_class_code=None, resource_class_version=1, created_at=stamp, updated_at=stamp))
+        membership = managed_row("ResourceCompetency", dict(resource_id=uid(1), competency_id=uid(90)),
+                                 [ref("resource_id", a), ref("competency_id", k)])
+        def build(include_b):
+            roots = [a, c, p, k] + ([b] if include_b else [])
+            full = roots + [u, membership]
+            rows_by_stage = [[], roots, full, full, roots, []]
+            stages = ["BASELINE", "SETUP", "SETUP", "READ", "CLEANUP", "CLEANUP"]
+            operations = ["ADD_ROOTS", "ADD_DEPENDENTS", "CURRENT_ACQUISITION", "REMOVE_DEPENDENTS", "REMOVE_ROOTS"]
+            states, edges = [], []
+            for ordinal, rows in enumerate(rows_by_stage):
+                if rows:
+                    s.reconcile_managed_graph(rows)
+                state = dict(identity=dict(case_id="B06-ACTIVE-NONMEMBER", stage=stages[ordinal], ordinal=ordinal),
+                    rows=sorted(rows, key=lambda r: s.row_key(r["identity"])), resource_multiplicity=[])
+                state["state_digest"] = s.digest(state)
+                states.append(state)
+            for n, op in enumerate(operations):
+                before = {s.row_key(r["identity"]): r for r in states[n]["rows"]}
+                after = {s.row_key(r["identity"]): r for r in states[n+1]["rows"]}
+                changes = [dict(identity=(before.get(key) or after[key])["identity"],
+                    before_digest=before[key]["expected_row_digest"] if key in before else None,
+                    after_digest=after[key]["expected_row_digest"] if key in after else None)
+                    for key in sorted(before.keys() ^ after.keys())]
+                edges.append(dict(operation=op, before_digest=states[n]["state_digest"],
+                                  after_digest=states[n+1]["state_digest"], changes=changes))
+            return dict(case_id="B06-ACTIVE-NONMEMBER", matrix_row="B06_ACTIVE_NONMEMBER", scenario="B06",
+                variant="ACTIVE_NONMEMBER", evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC",
+                obligation_source="RUNBOOK_B06_B11_MANDATORY_ACCEPTANCE_MATRIX",
+                obligations=["COMPLETE_IDENTITY_CLOSURE", "EXACT_ERP_PRINCIPAL", "RETAIN_COMPETITOR_IN_CLOSURE",
+                    "AMBIGUITY_RETAINED", "NO_UNSUPPORTED_CROSS_ROOT_EQUIVALENCE", "NO_UNPROVEN_RESOURCE_FALLBACK",
+                    "NO_MANDATORY_FULFILLMENT_FROM_AMBIGUITY", "COMPETITOR_EXCLUDED_FROM_ELIGIBILITY"],
+                tier=None, disposition="BLOCKED", physical_status="NOT_RUN", reason="B06_B11_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+                fault=None, domain_input=None, fixture=dict(states=states, transitions=edges,
+                    read_inputs=dict(scope="IDENTITY_SLICE_ONLY", current_project_ids=[uid(5)],
+                        erp_principals=[dict(project_id=uid(5), employee_external_id=pfx+"-A")],
+                        bound_competency_id=uid(90), generator=None, excluded_project_ids=[])))
+        self.assertEqual(s.validate_b06_b11_scenario_case(build(True))["disposition"], "BLOCKED")
+        incomplete = build(False)
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_REQUIRED_IMAGE_MISMATCH"):
+            s.validate_b06_b11_scenario_case(incomplete)
+        # Even self-confirming expectations cannot substitute for omitted cases.
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_CASE_INVENTORY"):
+            s.validate_b06_b11_scenario_cases([build(True)])
+
+    def test_v2b1_tier_and_disposition_reject_unauthorized_authority(self):
+        case = self.cases["B11-ORDINARY-OVERLAP"]
+        for tier in ("T0", "T4", "UNKNOWN", 0):
+            with self.subTest(tier=tier), self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_TIER_UNAUTHORIZED"):
+                s.validate_b06_b11_scenario_case(dict(case, tier=tier))
+        for changed in (dict(disposition="READY"), dict(physical_status="PASS"), dict(reason="APPROVED")):
+            with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_CASE_NOT_AUTHORIZED"):
+                s.validate_b06_b11_scenario_case(dict(case, **changed))
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_b06_b11_scenario_case(dict(case, approval_ref="PO-01"))
+
+    def test_v2b1_c08_and_accepted_manifest_authority_remain_separate(self):
+        c08 = s.compile_c08_scenario_case("C08-S-GLOBAL-EMPTY", "2030-01-07")
+        self.assertEqual(s.validate_c08_scenario_case("2030-01-07", c08)["disposition"], "BLOCKED")
+        b = self.cases["B06-ACTIVE-NONMEMBER"]
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_b06_b11_scenario_case(c08)
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_c08_scenario_case("2030-01-07", b)
+        a, p = impact_binding_case(global_rule=True)
+        self.assertIsNone(s.validate_availability_manifest_binding(a, p))
+        for field in ("availability_impact", "scenario_requirements"):
+            bad = dict(p, **{field: b})
+            rebound = dict(a, manifest_digest=s.digest(bad), **{field: b})
+            with self.subTest(field=field), self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+                s.validate_availability_manifest_binding(rebound, bad)
+            with self.assertRaises(s.SafetyError):
+                s.validate_plan(rebound, bad)
+
+
 if __name__ == "__main__":
     unittest.main()
