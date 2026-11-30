@@ -3882,5 +3882,309 @@ class B05ScenarioCompilerTests(unittest.TestCase):
                 self.assertEqual(s.canonical(expected), s.canonical(self.cases[key]))
 
 
+class B02PositiveScenarioCompilerTests(unittest.TestCase):
+    # Independent fixed matrix: no inventory or oracle imported from compiler.
+    CASES = (
+        (54, "DIRECT-SOURCE-AUTHORITY", "valid", "valid", 4),
+        (55, "NULL-REQUESTER-ADDRESS", "null", "valid", 4),
+        (56, "NULL-ASSIGNED-ADDRESS", "valid", "null", 4),
+        (57, "RAW-PRESENTATION-DISTINCTION", "padded", "padded", 4),
+        (58, "ACTUAL-SHIFT-RESOURCE", "valid", "valid", 4),
+        (59, "MULTI-PROJECT", "valid", "valid", 4),
+        (60, "REQUESTER-FALLBACK-DUPLICATE", "valid", "valid", 6),
+    )
+
+    @staticmethod
+    def uid(ns, slot):
+        return "86910000-0000-4000-8000-" + str(ns) + str(slot).zfill(10)
+
+    @staticmethod
+    def label(ns, slot):
+        return "Q869-B%d-label-%02d" % (ns, slot)
+
+    @staticmethod
+    def email(ns, slot):
+        return "Q869-B%d-mail-%02d" % (ns, slot) + chr(64) + "example.invalid"
+
+    @staticmethod
+    def independent_digest(value):
+        import hashlib
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B02-" + suffix for _, suffix, *_ in cls.CASES]
+        cls.records = {key: s.compile_b02_positive_case(key) for key in cls.keys}
+
+    def test_v2b2b2a_inventory_and_profile_disposition(self):
+        self.assertEqual([x["case_id"] for x in s.b02_positive_case_specification()], self.keys)
+        records = list(self.records.values())
+        self.assertEqual([x["case_id"] for x in s.validate_b02_positive_cases(records[::-1])], self.keys)
+        for ns, suffix, *_ in self.CASES:
+            record = self.records["B02-" + suffix]
+            self.assertEqual((record["scenario"], record["namespace"], record["sequence"]),
+                             ("B02", ns, ["S", "R"]))
+            self.assertEqual((record["evidence_class"], record["tier"], record["disposition"],
+                              record["physical_status"], record["fixture"]),
+                             ("PROFILE_GATED", None, "BLOCKED", "NOT_RUN", None))
+            self.assertEqual(set(record["gated_input"]["unsupported_models"]),
+                             {"WorkforceRequest", "ResourceRequirement", "Shift"})
+            self.assertTrue({"WorkforceRequest", "ResourceRequirement", "Shift", "RequestLine"}.isdisjoint(
+                            s.REVIEWED_PROFILES))
+            self.assertEqual(len(s.REVIEWED_PROFILES), 13)
+            self.assertTrue({"CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED",
+                "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED",
+                "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED", "EVIDENCE_DISPOSITION_REVIEW_REQUIRED",
+                "WORKFORCE_REQUEST_PROFILE_GATED", "RESOURCE_REQUIREMENT_PROFILE_GATED",
+                "SHIFT_PROFILE_GATED", "COMPLETE_ORIGINATING_PROJECTION_PROFILE_GATED"}
+                <= set(record["blocked_by"]))
+            fields_expected = {57: {"AppUser.email": "UNSAFE_EMAIL", "Resource.email": "UNSAFE_EMAIL"},
+                               60: {"AppUser.display_name": "INVALID_TOKEN"}}.get(ns, {})
+            self.assertEqual(record["gated_input"]["unsupported_fields"], fields_expected)
+        for candidates in (records[:-1], records + [records[0]], records[:-1] + [records[0]]):
+            with self.assertRaisesRegex(s.SafetyError, "B02_CASE_INVENTORY"):
+                s.validate_b02_positive_cases(candidates)
+        with self.assertRaisesRegex(s.SafetyError, "B02_CASE_IDENTITY"):
+            s.compile_b02_positive_case("B02-MISSING-REQUESTER-ROW")
+
+    def test_v2b2b2a_independent_exact_relationship_and_source_images(self):
+        # Fixed expected origin tuples are independently enumerated here.
+        normal = [(5, 6, 7, 8, 4, 1, 1, None)]
+        origins = {
+            54: normal, 55: normal, 56: normal, 57: normal,
+            58: [(5, 6, 7, 8, 4, 1, 2, 3)],
+            59: normal + [(15, 16, 17, 18, 14, 11, 11, None)],
+            60: normal + [(5, 16, 17, 18, 4, 1, 1, None)],
+        }
+        for ns, suffix, requester_mode, resource_mode, _ in self.CASES:
+            with self.subTest(case=suffix):
+                g = self.records["B02-" + suffix]["gated_input"]
+                inputs, outcome = g["inputs"], g["expectation"]
+                uid = lambda slot: self.uid(ns, slot)
+                label = lambda slot: self.label(ns, slot)
+                raw = lambda slot, mode: (None if mode == "null" else
+                    " " + self.email(ns, slot) + " " if mode == "padded" else self.email(ns, slot))
+                self.assertEqual(inputs["scope"], "B02_ORIGINATING_SCALAR_OBSERVATIONS")
+                self.assertEqual(inputs["week_start"], "2030-01-07")
+                self.assertEqual(inputs["competency_memberships"], [])
+                self.assertEqual(inputs["resource_multiplicity"], [])
+                self.assertEqual(inputs["projects"], [dict(id=uid(p), number=label(p), name=label(p))
+                    for p in ([5, 15] if ns == 59 else [5])])
+                expected_users = [4, 14] if ns in (54, 59) else [4]
+                expected_resources = {54: [1, 2], 58: [1, 2, 3], 59: [1, 11]}.get(ns, [1])
+                self.assertEqual(inputs["app_users"], [
+                    dict(id=uid(u), business_contact_id=None, employee_external_id=None,
+                         display_name="" if ns == 60 else label(4 if ns == 54 else u),
+                         email=raw(u, requester_mode), active=True) for u in expected_users])
+                self.assertEqual(inputs["resources"], [
+                    dict(id=uid(r), external_id=None, name=label(1 if ns == 54 else r),
+                         email=raw(r, resource_mode), active=True, erp_active=True) for r in expected_resources])
+                self.assertEqual(inputs["workforce_requests"], [dict(id=uid(q), project_id=uid(p),
+                    requester_user_id=uid(u), requester_name=label(q),
+                    proposed_resource_id=None if proposed is None else uid(proposed))
+                    for p,q,req,sh,u,r,assigned,proposed in origins[ns]])
+                self.assertEqual(inputs["resource_requirements"], [dict(id=uid(req), project_id=uid(p),
+                    workforce_request_id=uid(q), assigned_resource_id=uid(assigned), origin="REQUEST",
+                    description=label(req), start_date="2030-01-07", end_date="2030-01-07")
+                    for p,q,req,sh,u,r,assigned,proposed in origins[ns]])
+                self.assertEqual(inputs["shifts"], [dict(id=uid(sh), resource_requirement_id=uid(req),
+                    resource_id=uid(r), work_date="2030-01-07", hours="1.00", allocation_type="Flexible")
+                    for p,q,req,sh,u,r,assigned,proposed in origins[ns]])
+                self.assertEqual(outcome["originating_relationships"], [dict(project_id=uid(p),
+                    workforce_request_id=uid(q), requirement_id=uid(req), shift_id=uid(sh),
+                    requester_user_id=uid(u), actual_resource_id=uid(r))
+                    for p,q,req,sh,u,r,assigned,proposed in origins[ns]])
+                self.assertEqual(g["input_digest"], self.independent_digest(inputs))
+                self.assertEqual(g["expectation_digest"], self.independent_digest(outcome))
+
+    def test_v2b2b2a_independent_direct_roles_and_project_isolation(self):
+        for ns, suffix, requester_mode, resource_mode, requester_label in self.CASES:
+            with self.subTest(case=suffix):
+                outcome = self.records["B02-" + suffix]["gated_input"]["expectation"]
+                uid = lambda slot: self.uid(ns, slot)
+                def fixed_role(p, slot, label_slot, kind, role, channel, authority, relation, mode):
+                    email = self.email(ns, slot)
+                    return dict(project_id=uid(p), identity=dict(kind=kind, id=uid(slot)),
+                        display_name=self.label(ns, label_slot), active=True, role=role,
+                        requested_channel=channel, address_source=authority, relationship=relation,
+                        source_row_present=True,
+                        raw_address={"null": None, "padded": " " + email + " ", "valid": email}[mode],
+                        presentation_address=None if mode == "null" else email)
+                expected = [
+                    fixed_role(5, 4, requester_label, "USER", "REQUESTER", "TO", "APP_USER_EMAIL",
+                               "PROJECT_REQUESTER", requester_mode),
+                    fixed_role(5, 1, 1, "RESOURCE", "ASSIGNED", "CC", "RESOURCE_EMAIL",
+                               "PROJECT_ASSIGNMENT", resource_mode)]
+                if ns == 59:
+                    expected += [
+                        fixed_role(15, 14, 14, "USER", "REQUESTER", "TO", "APP_USER_EMAIL",
+                                   "PROJECT_REQUESTER", "valid"),
+                        fixed_role(15, 11, 11, "RESOURCE", "ASSIGNED", "CC", "RESOURCE_EMAIL",
+                                   "PROJECT_ASSIGNMENT", "valid")]
+                self.assertEqual(outcome["direct_roles"], expected)
+                self.assertEqual(outcome["project_ids"], [uid(5), uid(15)] if ns == 59 else [uid(5)])
+                self.assertEqual(outcome["absent_direct_roots"], {
+                    54: [dict(kind="USER", id=uid(14)), dict(kind="RESOURCE", id=uid(2))],
+                    58: [dict(kind="RESOURCE", id=uid(2)), dict(kind="RESOURCE", id=uid(3))],
+                }.get(ns, []))
+                self.assertEqual(outcome["excluded_cross_project_roots"], [
+                    dict(project_id=uid(5), identities=[dict(kind="USER", id=uid(14)),
+                        dict(kind="RESOURCE", id=uid(11))]),
+                    dict(project_id=uid(15), identities=[dict(kind="USER", id=uid(4)),
+                        dict(kind="RESOURCE", id=uid(1))])] if ns == 59 else [])
+                self.assertIs(outcome["source_observations_complete"], True)
+                self.assertEqual(outcome["requester_contributions_per_project"], 1)
+                self.assertEqual(outcome["assigned_contributions_per_project"], 1)
+                self.assertIs(outcome["assignment_does_not_establish_superintendent_eligibility"], True)
+                self.assertIs(outcome["full_composition_evaluated"], False)
+
+    def test_v2b2b2a_managed_source_slice_only_and_gated_values(self):
+        counts = {54: 5, 55: 3, 56: 3, 58: 5, 59: 6}
+        for ns, suffix, *_ in self.CASES:
+            record = self.records["B02-" + suffix]
+            path = record["managed_slice"]
+            if ns not in counts:
+                self.assertIsNone(path)
+                continue
+            states = path["states"]
+            self.assertEqual([x["identity"]["stage"] for x in states],
+                             ["BASELINE", "SETUP", "READ", "CLEANUP"])
+            self.assertEqual([len(x["rows"]) for x in states], [0, counts[ns], counts[ns], 0])
+            self.assertEqual(states[1]["rows"], states[2]["rows"])
+            self.assertEqual([x["operation"] for x in path["transitions"]],
+                             ["ADD_ROOTS", "READ_SOURCE_ROWS_ONLY", "REMOVE_ROOTS"])
+            self.assertEqual(path["transitions"][1]["changes"], [])
+            self.assertTrue(all(x["writer"] is None for x in path["transitions"]))
+            for i, state in enumerate(states):
+                self.assertEqual(state["identity"], dict(case_id=record["case_id"],
+                    stage=("BASELINE", "SETUP", "READ", "CLEANUP")[i], ordinal=i))
+                self.assertEqual(state["resource_multiplicity"], [])
+                payload = {k: v for k, v in state.items() if k != "state_digest"}
+                self.assertEqual(state["state_digest"], self.independent_digest(payload))
+            for i, edge in enumerate(path["transitions"]):
+                self.assertEqual((edge["before_digest"], edge["after_digest"]),
+                                 (states[i]["state_digest"], states[i+1]["state_digest"]))
+            read, = path["reads"]
+            self.assertEqual((read["ordinal"], read["state_digest"]), (2, states[2]["state_digest"]))
+            self.assertEqual(read["expected_obligations"], dict(exact_source_rows=True,
+                             originating_relationship_proven=False))
+            inputs = record["gated_input"]["inputs"]
+            for model, field in (("Project", "projects"), ("AppUser", "app_users"), ("Resource", "resources")):
+                matching = [r for r in states[2]["rows"] if r["identity"]["model"] == model]
+                self.assertEqual({r["values"]["id"] for r in matching}, {r["id"] for r in inputs[field]})
+                for row in matching:
+                    scalar = next(r for r in inputs[field] if r["id"] == row["values"]["id"])
+                    self.assertEqual({k: row["values"][k] for k in scalar}, scalar)
+                    self.assertEqual(row["references"], [])
+                    self.assertEqual(row["identity"], s.derived_identity(model, row["values"]))
+                    self.assertEqual(row["alternate_keys"], s.derived_alternate_keys(model, row["values"]))
+                    self.assertEqual(row["collision_keys"], s.derived_collision_keys(model, row["values"]))
+                    self.assertEqual(row["expected_row_digest"], s.managed_row_digest(model, row["values"]))
+        padded = self.records["B02-RAW-PRESENTATION-DISTINCTION"]["gated_input"]["inputs"]
+        for raw in (padded["app_users"][0]["email"], padded["resources"][0]["email"]):
+            with self.assertRaisesRegex(s.SafetyError, "UNSAFE_EMAIL"):
+                s._synthetic_email(raw)
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_TOKEN"):
+            s._synthetic(self.records["B02-REQUESTER-FALLBACK-DUPLICATE"]["gated_input"]["inputs"]["app_users"][0]["display_name"])
+
+    def test_v2b2b2a_precise_historical_evidence_scope(self):
+        scopes = ("DIRECT_ROOT_RAW_ADDRESS_AND_SOURCE", "ANALOGOUS_REQUESTER_ROOT_ONLY_NULL_NOT_ASSERTED",
+            "ANALOGOUS_ASSIGNED_ROOT_ONLY_NULL_NOT_ASSERTED", "PADDED_RAW_BOTH_AND_NORMALIZED_REQUESTER_PRESENTATION",
+            "ASSIGNED_ROOT_ONLY_DISTINCT_REQUIREMENT_PROPOSAL_NOT_ASSERTED",
+            "MULTI_PROJECT_SCOPE_AND_SHIFT_SET_NOT_DISTINCT_ROOTS_PER_PROJECT",
+            "ONE_REQUESTER_ORIGINATING_PROJECTION_LABEL_AND_RAW_EMAIL")
+        for i, key in enumerate(self.keys):
+            g = self.records[key]["gated_input"]
+            reference = g["evidence_reference"]
+            self.assertEqual(reference, dict(file="tests/test_sql_communication_canonical_acquisition.py",
+                source_blob="0d70a00979a0dae720bbf4af97b845a07f8538cf",
+                test_class="SqlCanonicalCommunicationAcquisitionTests",
+                test_method="test_requester_duplicate_role_retains_originating_fallback_label" if i == 6
+                    else "test_complete_multi_project_raw_authority_and_frozen_round_trip",
+                scope=scopes[i], correspondence="ANALOGOUS_BEHAVIOR_ONLY",
+                historical_execution=dict(source_head="0d5e86c512ec49882ee3241511048dc67cc6ae2c",
+                    tested_commit="89cc7cccf38f8579dabd5575940dd871b431f489",
+                    tested_tree="f210de1735b58ebd62b25023554a0f54d621f0b0",
+                    workflow_number=3299, run_id=46490818079, job_id=142102677455,
+                    attempt=1, outcome="PASS", environment="SQLITE_ACQUISITION")))
+            self.assertEqual(g["acquisition_source"]["source_blob"], "69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1")
+
+    def test_v2b2b2a_reject_forged_and_self_consistent_incorrect_expectations(self):
+        for key, field, change in (
+            (self.keys[0], "direct_roles", lambda x: x[0]["identity"].update(id=self.uid(54, 14))),
+            (self.keys[0], "originating_relationships", lambda x: x[0].update(requester_user_id=self.uid(54, 14))),
+            (self.keys[1], "direct_roles", lambda x: x[0].update(source_row_present=False)),
+            (self.keys[2], "direct_roles", lambda x: x[1].update(address_source="APP_USER_EMAIL")),
+            (self.keys[3], "direct_roles", lambda x: x[0].update(raw_address=x[0]["presentation_address"])),
+            (self.keys[4], "direct_roles", lambda x: x[1]["identity"].update(id=self.uid(58, 2))),
+            (self.keys[4], "originating_relationships", lambda x: x[0].update(actual_resource_id=self.uid(58, 3))),
+            (self.keys[5], "direct_roles", lambda x: x[2].update(project_id=self.uid(59, 5))),
+            (self.keys[6], "direct_roles", lambda x: x[0].update(display_name=self.label(60, 16))),
+            (self.keys[6], "direct_roles", lambda x: x.append(copy.deepcopy(x[0]))),
+            (self.keys[0], "direct_roles", lambda x: x[1].update(relationship="PROJECT_REQUESTER")),
+        ):
+            wrong = copy.deepcopy(self.records[key])
+            g = wrong["gated_input"]
+            change(g["expectation"][field])
+            g["expectation_digest"] = self.independent_digest(g["expectation"])
+            with self.subTest(case=key, field=field), self.assertRaisesRegex(s.SafetyError, "B02_CASE_MISMATCH"):
+                s.validate_b02_positive_case(wrong)
+        # Change both relationship input and expected keys, then rehash both.
+        wrong = copy.deepcopy(self.records[self.keys[4]])
+        g = wrong["gated_input"]
+        g["inputs"]["shifts"][0]["resource_id"] = self.uid(58, 2)
+        g["expectation"]["originating_relationships"][0]["actual_resource_id"] = self.uid(58, 2)
+        g["expectation"]["direct_roles"][1]["identity"]["id"] = self.uid(58, 2)
+        g["expectation"]["direct_roles"][1]["raw_address"] = self.email(58, 2)
+        g["expectation"]["direct_roles"][1]["presentation_address"] = self.email(58, 2)
+        g["expectation"]["direct_roles"][1]["display_name"] = self.label(58, 2)
+        for name in ("inputs", "expectation"):
+            g["input_digest" if name == "inputs" else "expectation_digest"] = self.independent_digest(g[name])
+        with self.assertRaisesRegex(s.SafetyError, "B02_CASE_MISMATCH"):
+            s.validate_b02_positive_case(wrong)
+        for edits in (dict(tier="T0"), dict(disposition="READY"), dict(physical_status="PASS"),
+                      dict(evidence_class="NON_MANAGED_BEHAVIORAL"), dict(fixture={}), dict(grant=True),
+                      dict(blocked_by=[])):
+            wrong = dict(copy.deepcopy(self.records[self.keys[0]]), **edits)
+            with self.assertRaisesRegex(s.SafetyError, "B02_CASE_MISMATCH"):
+                s.validate_b02_positive_case(wrong)
+        for name in ("input_digest", "expectation_digest"):
+            wrong = copy.deepcopy(self.records[self.keys[0]])
+            wrong["gated_input"][name] = "0"*64
+            with self.assertRaisesRegex(s.SafetyError, "B02_CASE_MISMATCH"):
+                s.validate_b02_positive_case(wrong)
+        wrong = copy.deepcopy(self.records[self.keys[0]])
+        wrong["managed_slice"]["states"][2]["rows"][0]["references"].append({"column": "unknown"})
+        with self.assertRaisesRegex(s.SafetyError, "B02_CASE_MISMATCH"):
+            s.validate_b02_positive_case(wrong)
+
+    def test_v2b2b2a_preserve_all_56_accepted_records_exact_starting_source(self):
+        import hashlib
+        source = Path(s.__file__).read_bytes()
+        marker = b"\n\n# C1b.2a-V2b.2b.2a: bounded positive B02 standalone specifications."
+        parent, found, _ = source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(parent)).encode() + b"\0" + parent).hexdigest(),
+                         "b750248b2dcc42360b089d0ca805930676af7c87")
+        namespace = {"__name__": "q869_v2b2b2a_parent", "__file__": s.__file__}
+        exec(compile(parent, "q869_v2b2b2a_parent", "exec"), namespace)
+        c08 = ("C08-B0899", "C08-B0900", "C08-B0901", "C08-B1802", "C08-S-GLOBAL-EMPTY",
+               "C08-S-MULTI-CLASS", "C08-S-OUT-OF-WEEK")
+        identity = [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row]
+        mpb = [f"{scenario}-{suffix}" for scenario, suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items()
+               for suffix in suffixes]
+        b05 = ["B05-" + row[1] for row in B05ScenarioCompilerTests.MATRIX + B05ScenarioCompilerTests.GATED]
+        self.assertEqual((len(c08), len(identity), len(mpb), len(b05)), (7, 16, 16, 17))
+        for name, keys, args in (("compile_c08_scenario_case", c08, ("2030-01-07",)),
+                                 ("compile_b06_b11_scenario_case", identity, ()),
+                                 ("compile_b01_b03_b04_scenario_case", mpb, ()),
+                                 ("compile_b05_scenario_case", b05, ())):
+            for key in keys:
+                with self.subTest(case=key):
+                    self.assertEqual(s.canonical(namespace[name](key, *args)),
+                                     s.canonical(getattr(s, name)(key, *args)))
+
+
 if __name__ == "__main__":
     unittest.main()

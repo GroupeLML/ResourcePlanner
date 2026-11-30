@@ -3777,3 +3777,221 @@ def compile_b05_scenario_case(case_id):
             workflow_number=3298, run_id=46484605639, job_id=142080806850,
             attempt=1, outcome="PASS", environment="PURE_PYTHON_RESOLVER")
     return record
+
+
+# C1b.2a-V2b.2b.2a: bounded positive B02 standalone specifications.
+# The entire originating relationship is profile-gated even when a separately
+# owned source-row slice is representable. No evidence disposition is approved.
+_B02_POSITIVE = (
+    ("B02-DIRECT-SOURCE-AUTHORITY", 54),
+    ("B02-NULL-REQUESTER-ADDRESS", 55),
+    ("B02-NULL-ASSIGNED-ADDRESS", 56),
+    ("B02-RAW-PRESENTATION-DISTINCTION", 57),
+    ("B02-ACTUAL-SHIFT-RESOURCE", 58),
+    ("B02-MULTI-PROJECT", 59),
+    ("B02-REQUESTER-FALLBACK-DUPLICATE", 60),
+)
+_B02_RELATIONSHIP_BLOCKERS = (
+    "WORKFORCE_REQUEST_PROFILE_GATED", "RESOURCE_REQUIREMENT_PROFILE_GATED",
+    "SHIFT_PROFILE_GATED", "COMPLETE_ORIGINATING_PROJECTION_PROFILE_GATED",
+)
+_B02_BASE_BLOCKERS = (
+    "CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED",
+    "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED",
+    "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED", "EVIDENCE_DISPOSITION_REVIEW_REQUIRED",
+)
+
+
+def b02_positive_case_specification():
+    """The seven authorized cases only; not the complete B02 inventory."""
+    records = []
+    for key, ns in _B02_POSITIVE:
+        extra = {
+            57: ["APP_USER_EMAIL_SHAPE_PROFILE_GATED", "RESOURCE_EMAIL_SHAPE_PROFILE_GATED"],
+            60: ["APP_USER_DISPLAY_NAME_PROFILE_GATED"],
+        }.get(ns, [])
+        records.append(dict(case_id=key, scenario="B02", namespace=ns, sequence=["S", "R"],
+            obligation_source="RUNBOOK_B02", evidence_class="PROFILE_GATED",
+            tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+            reason="B02_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B02_BASE_BLOCKERS + _B02_RELATIONSHIP_BLOCKERS) + extra))
+    return records
+
+
+def _b02_positive_evidence(ns):
+    # Historical execution binds only the named assertions, not these synthetic
+    # inputs or the complete relationship oracle. The null cases are source-
+    # derived obligations; this regression does not assert null email behavior.
+    method = ("test_requester_duplicate_role_retains_originating_fallback_label" if ns == 60
+              else "test_complete_multi_project_raw_authority_and_frozen_round_trip")
+    scope = {
+        54: "DIRECT_ROOT_RAW_ADDRESS_AND_SOURCE",
+        55: "ANALOGOUS_REQUESTER_ROOT_ONLY_NULL_NOT_ASSERTED",
+        56: "ANALOGOUS_ASSIGNED_ROOT_ONLY_NULL_NOT_ASSERTED",
+        57: "PADDED_RAW_BOTH_AND_NORMALIZED_REQUESTER_PRESENTATION",
+        58: "ASSIGNED_ROOT_ONLY_DISTINCT_REQUIREMENT_PROPOSAL_NOT_ASSERTED",
+        59: "MULTI_PROJECT_SCOPE_AND_SHIFT_SET_NOT_DISTINCT_ROOTS_PER_PROJECT",
+        60: "ONE_REQUESTER_ORIGINATING_PROJECTION_LABEL_AND_RAW_EMAIL",
+    }[ns]
+    return dict(file="tests/test_sql_communication_canonical_acquisition.py",
+        source_blob="0d70a00979a0dae720bbf4af97b845a07f8538cf",
+        test_class="SqlCanonicalCommunicationAcquisitionTests", test_method=method,
+        scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY",
+        historical_execution=dict(source_head="0d5e86c512ec49882ee3241511048dc67cc6ae2c",
+            tested_commit="89cc7cccf38f8579dabd5575940dd871b431f489",
+            tested_tree="f210de1735b58ebd62b25023554a0f54d621f0b0",
+            workflow_number=3299, run_id=46490818079, job_id=142102677455,
+            attempt=1, outcome="PASS", environment="SQLITE_ACQUISITION"))
+
+
+def compile_b02_positive_case(case_id):
+    """Concrete positive source observations and independently specified obligations."""
+    require(type(case_id) is str, "B02_CASE_IDENTITY")
+    spec = next((row for row in b02_positive_case_specification()
+                 if row["case_id"] == case_id), None)
+    require(spec is not None, "B02_CASE_IDENTITY")
+    ns = spec["namespace"]
+    prefix = f"Q869-B{ns:02d}"
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    def label(slot):
+        return f"{prefix}-label-{slot:02d}"
+    def address(slot):
+        return f"{prefix}-mail-{slot:02d}" + chr(64) + "example.invalid"
+
+    # Fixed source images are scalar observations, NOT full managed rows for
+    # the gated models. No relationship is inferred from name/address equality.
+    project_slots = [5, 15] if ns == 59 else [5]
+    user_slots = [4, 14] if ns in (54, 59) else [4]
+    resource_slots = [1, 2, 3] if ns == 58 else [1, 11] if ns == 59 else [1, 2] if ns == 54 else [1]
+    projects = [dict(id=uid(p), number=label(p), name=label(p)) for p in project_slots]
+    users = [dict(id=uid(u), business_contact_id=None, employee_external_id=None,
+                  display_name="" if ns == 60 else label(4 if ns == 54 else u),
+                  email=(None if ns == 55 else " " + address(u) + " " if ns == 57 else address(u)),
+                  active=True) for u in user_slots]
+    resources = [dict(id=uid(r), external_id=None, name=label(1 if ns == 54 else r),
+                      email=(None if ns == 56 else " " + address(r) + " " if ns == 57 else address(r)),
+                      active=True, erp_active=True) for r in resource_slots]
+    # Each tuple: project, request, requirement, Shift, requester, actual Resource,
+    # requirement-level assigned Resource, proposed Resource. Different values
+    # in the last three positions are legitimate distinct business meanings.
+    origin = [(5, 6, 7, 8, 4, 1, 2 if ns == 58 else 1, 3 if ns == 58 else None)]
+    if ns == 59:
+        origin.append((15, 16, 17, 18, 14, 11, 11, None))
+    if ns == 60:
+        origin.append((5, 16, 17, 18, 4, 1, 1, None))
+    requests = [dict(id=uid(q), project_id=uid(p), requester_user_id=uid(u),
+                     requester_name=label(q), proposed_resource_id=None if proposed is None else uid(proposed))
+                for p,q,req,sh,u,r,assigned,proposed in origin]
+    requirements = [dict(id=uid(req), project_id=uid(p), workforce_request_id=uid(q),
+                         assigned_resource_id=uid(assigned), origin="REQUEST",
+                         description=label(req), start_date="2030-01-07", end_date="2030-01-07")
+                    for p,q,req,sh,u,r,assigned,proposed in origin]
+    shifts = [dict(id=uid(sh), resource_requirement_id=uid(req), resource_id=uid(r),
+                   work_date="2030-01-07", hours="1.00", allocation_type="Flexible")
+              for p,q,req,sh,u,r,assigned,proposed in origin]
+    inputs = dict(scope="B02_ORIGINATING_SCALAR_OBSERVATIONS", week_start="2030-01-07",
+                  projects=projects, app_users=users, resources=resources, workforce_requests=requests,
+                  resource_requirements=requirements, shifts=shifts,
+                  competency_memberships=[], resource_multiplicity=[])
+
+    # Oracle specified by case, not by querying/projecting the input images.
+    # Preserve all origin keys, but do not claim these keys are themselves
+    # emitted in role_evidence (that payload contains project/role/root/relation).
+    def relationship(p, q, req, sh, u, r):
+        return dict(project_id=uid(p), workforce_request_id=uid(q),
+            requirement_id=uid(req), shift_id=uid(sh), requester_user_id=uid(u),
+            actual_resource_id=uid(r))
+    def role(p, kind, slot, name, raw, presented):
+        requester = kind == "USER"
+        return dict(project_id=uid(p), identity=dict(kind=kind, id=uid(slot)),
+            display_name=name, active=True, role="REQUESTER" if requester else "ASSIGNED",
+            requested_channel="TO" if requester else "CC",
+            address_source="APP_USER_EMAIL" if requester else "RESOURCE_EMAIL",
+            relationship="PROJECT_REQUESTER" if requester else "PROJECT_ASSIGNMENT",
+            source_row_present=True, raw_address=raw, presentation_address=presented)
+    requester_raw = None if ns == 55 else " " + address(4) + " " if ns == 57 else address(4)
+    assigned_raw = None if ns == 56 else " " + address(1) + " " if ns == 57 else address(1)
+    expected_relationships = [relationship(5, 6, 7, 8, 4, 1)]
+    expected_roles = [
+        role(5, "USER", 4, label(6 if ns == 60 else 4), requester_raw,
+             None if ns == 55 else address(4)),
+        role(5, "RESOURCE", 1, label(1), assigned_raw, None if ns == 56 else address(1)),
+    ]
+    if ns == 59:
+        expected_relationships.append(relationship(15, 16, 17, 18, 14, 11))
+        expected_roles.extend((role(15, "USER", 14, label(14), address(14), address(14)),
+                               role(15, "RESOURCE", 11, label(11), address(11), address(11))))
+    if ns == 60:
+        expected_relationships.append(relationship(5, 16, 17, 18, 4, 1))
+    expectation = dict(originating_relationships=expected_relationships,
+        direct_roles=expected_roles, project_ids=[uid(5), uid(15)] if ns == 59 else [uid(5)],
+        absent_direct_roots=([dict(kind="USER", id=uid(14)), dict(kind="RESOURCE", id=uid(2))]
+            if ns == 54 else [dict(kind="RESOURCE", id=uid(2)), dict(kind="RESOURCE", id=uid(3))]
+            if ns == 58 else []),
+        excluded_cross_project_roots=([
+            dict(project_id=uid(5), identities=[dict(kind="USER", id=uid(14)), dict(kind="RESOURCE", id=uid(11))]),
+            dict(project_id=uid(15), identities=[dict(kind="USER", id=uid(4)), dict(kind="RESOURCE", id=uid(1))])]
+            if ns == 59 else []),
+        source_observations_complete=True, requester_contributions_per_project=1,
+        assigned_contributions_per_project=1, assignment_does_not_establish_superintendent_eligibility=True,
+        full_composition_evaluated=False)
+
+    # Only the source rows are owned here. In particular the read is a source-
+    # row specification, not acquisition of a project/assignment projection.
+    managed_slice = None
+    if ns not in (57, 60):
+        template = _b_identity_component(ns, 0, ambiguous=False)
+        roots = []
+        for model, rows, source in (("Project", projects, "project"),
+                                     ("AppUser", users, "user"), ("Resource", resources, "a")):
+            for row in rows:
+                values = dict(template[source]["values"], **row)
+                if model == "Project":
+                    values["project_manager_external_id"] = None
+                elif model == "AppUser":
+                    values["issuer"] = prefix + "-issuer-" + row["id"][-2:]
+                    values["subject"] = prefix + "-subject-" + row["id"][-2:]
+                roots.append(_bmp_row(model, values))
+        managed_slice = _bmp_path(case_id, "B02", [
+            ("BASELINE", "NONE", [], None, None),
+            ("SETUP", "ADD_ROOTS", roots, None, None),
+            ("READ", "READ_SOURCE_ROWS_ONLY", roots, None,
+             dict(inputs=dict(projects=projects, app_users=users, resources=resources),
+                  expected_obligations=dict(exact_source_rows=True, originating_relationship_proven=False))),
+            ("CLEANUP", "REMOVE_ROOTS", [], None, None),
+        ])
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=managed_slice,
+        gated_input=dict(inputs=inputs, input_digest=digest(inputs),
+            expectation=expectation, expectation_digest=digest(expectation),
+            unsupported_models=["WorkforceRequest", "ResourceRequirement", "Shift"],
+            unsupported_fields=({"AppUser.email": "UNSAFE_EMAIL", "Resource.email": "UNSAFE_EMAIL"}
+                if ns == 57 else {"AppUser.display_name": "INVALID_TOKEN"} if ns == 60 else {}),
+            evidence_reference=_b02_positive_evidence(ns),
+            acquisition_source=dict(file="app/infrastructure/sql/communication_canonical_acquisition.py",
+                source_blob="69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1", method="_capture_assignment_inputs"),
+            presentation_source=dict(file="app/infrastructure/sql/project_communication_repository.py",
+                source_blob="0f948d4612647eccc8722efbe52c1aa292507b94",
+                methods=["list_assignments", "_requester", "_resource_contact"]),
+            fallback_source=dict(file="app/domain/project_communication.py",
+                source_blob="40199308e9996ea12149717266c04224039939fe",
+                method="build_project_communication_projection")))))
+
+
+def validate_b02_positive_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B02_CASE_IDENTITY")
+    expected = compile_b02_positive_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B02_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b02_positive_cases(candidates):
+    require(type(candidates) is list, "B02_CASE_INVENTORY")
+    keys = [key for key, _ in _B02_POSITIVE]
+    seen = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B02_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in seen, "B02_CASE_INVENTORY")
+        seen[key] = candidate
+    require(set(seen) == set(keys), "B02_CASE_INVENTORY")
+    return [validate_b02_positive_case(seen[key]) for key in keys]
