@@ -3750,3 +3750,30 @@ def validate_b05_scenario_cases(candidates):
         seen[key] = candidate
     require(set(seen) == set(mandatory), "B05_CASE_INVENTORY")
     return [validate_b05_scenario_case(seen[key]) for key in mandatory]
+
+
+# C1b.2a-V2b.2b.1-R2: approved raw-address-only behavioral disposition.
+# Keep the accepted compiler as an exact trusted replay prefix.
+_v2b2b1_b05_specification = b05_mandatory_case_specification
+_v2b2b1_b05_compile = compile_b05_scenario_case
+
+
+def b05_mandatory_case_specification():
+    records = _v2b2b1_b05_specification()
+    for record in records:
+        if record["evidence_class"] == "PROFILE_GATED":
+            record["evidence_class"] = "NON_MANAGED_BEHAVIORAL"
+            record["blocked_by"].remove("EVIDENCE_DISPOSITION_REVIEW_REQUIRED")
+    return records
+
+
+def compile_b05_scenario_case(case_id):
+    record = _v2b2b1_b05_compile(case_id)
+    if record["evidence_class"] == "NON_MANAGED_BEHAVIORAL":
+        # Only the exact raw-address resolver assertion was executed. No
+        # population, membership, composition, provenance or physical proof.
+        record["gated_input"]["evidence_reference"]["historical_execution"] = dict(
+            source_head="e277507915c37a1c15578c6a844dbfe36989d1f4",
+            workflow_number=3298, run_id=46484605639, job_id=142080806850,
+            attempt=1, outcome="PASS", environment="PURE_PYTHON_RESOLVER")
+    return record

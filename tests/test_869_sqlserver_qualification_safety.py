@@ -3473,7 +3473,7 @@ class B05ScenarioCompilerTests(unittest.TestCase):
         accepted = s.validate_b05_scenario_cases(list(reversed(records)))
         self.assertEqual([r["case_id"] for r in accepted], self.keys)
         self.assertEqual([r["evidence_class"] for r in accepted],
-                         ["SCHEMA_COMPATIBLE_SYNTHETIC"]*12 + ["PROFILE_GATED"]*5)
+                         ["SCHEMA_COMPATIBLE_SYNTHETIC"]*12 + ["NON_MANAGED_BEHAVIORAL"]*5)
         for record in records:
             self.assertEqual((record["tier"], record["disposition"], record["physical_status"]),
                              (None, "BLOCKED", "NOT_RUN"))
@@ -3644,7 +3644,10 @@ class B05ScenarioCompilerTests(unittest.TestCase):
         from app.domain.superintendent_recipient_resolution import resolve_address_v1
         reference = dict(file="tests/test_superintendent_recipient_resolution.py",
             source_blob="c1f7f0e2b9c2e2a5ff81f9cd5dd8441815d4c4c7", test_class="SuperintendentAddressTests",
-            test_method="test_missing_invalid_ambiguous_and_injection_are_distinct", scope="RAW_ADDRESS_RESOLUTION_ONLY")
+            test_method="test_missing_invalid_ambiguous_and_injection_are_distinct", scope="RAW_ADDRESS_RESOLUTION_ONLY",
+            historical_execution=dict(source_head="e277507915c37a1c15578c6a844dbfe36989d1f4",
+                workflow_number=3298, run_id=46484605639, job_id=142080806850,
+                attempt=1, outcome="PASS", environment="PURE_PYTHON_RESOLVER"))
         source = (Path(s.__file__).resolve().parent.parent / reference["file"]).read_bytes()
         self.assertEqual(hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest(),
                          reference["source_blob"])
@@ -3652,8 +3655,9 @@ class B05ScenarioCompilerTests(unittest.TestCase):
             with self.subTest(case=suffix):
                 record = self.cases["B05-" + suffix]
                 self.assertIsNone(record["fixture"])
-                self.assertEqual(record["evidence_class"], "PROFILE_GATED")
-                self.assertIn("EVIDENCE_DISPOSITION_REVIEW_REQUIRED", record["blocked_by"])
+                self.assertEqual(record["evidence_class"], "NON_MANAGED_BEHAVIORAL")
+                self.assertNotIn("EVIDENCE_DISPOSITION_REVIEW_REQUIRED", record["blocked_by"])
+                self.assertIn("RESOURCE_EMAIL_SHAPE_PROFILE_GATED", record["blocked_by"])
                 gated = record["gated_input"]
                 self.assertEqual((gated["model"], gated["field"], gated["profile_rejection"]),
                                  ("Resource", "email", "UNSAFE_EMAIL"))
@@ -3673,9 +3677,55 @@ class B05ScenarioCompilerTests(unittest.TestCase):
                 self.assertEqual(gated["expectation"]["mandatory"]["blocker_reason"], failure)
                 self.assertFalse(gated["expectation"]["mandatory_complete"])
                 self.assertEqual(gated["expectation"]["recipients"], [])
-                for replacement in (dict(fixture={}), dict(evidence_class="NON_MANAGED_BEHAVIORAL")):
+                for replacement in (dict(fixture={}), dict(evidence_class="PROFILE_GATED"),
+                                    dict(blocked_by=[x for x in record["blocked_by"]
+                                                     if x != "RESOURCE_EMAIL_SHAPE_PROFILE_GATED"])):
                     with self.assertRaises(s.SafetyError):
                         s.validate_b05_scenario_case(dict(record, **replacement))
+                for field, value in (("file", "tests/test_other.py"), ("source_blob", "0"*40),
+                                     ("test_class", "OtherTests"), ("test_method", "test_other"),
+                                     ("scope", "POPULATION_AND_COMPOSITION")):
+                    bad = copy.deepcopy(record)
+                    bad["gated_input"]["evidence_reference"][field] = value
+                    with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                        s.validate_b05_scenario_case(bad)
+                for field, value in (("source_head", "0"*40), ("workflow_number", 0), ("run_id", 0),
+                                     ("job_id", 0), ("attempt", 2), ("outcome", "FAIL"),
+                                     ("environment", "SQLITE_IN_MEMORY")):
+                    bad = copy.deepcopy(record)
+                    bad["gated_input"]["evidence_reference"]["historical_execution"][field] = value
+                    with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                        s.validate_b05_scenario_case(bad)
+                for field in ("evidence_reference", "input_digest", "expectation_digest"):
+                    bad = copy.deepcopy(record)
+                    del bad["gated_input"][field]
+                    with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                        s.validate_b05_scenario_case(bad)
+                bad = copy.deepcopy(record)
+                del bad["gated_input"]["evidence_reference"]["historical_execution"]
+                with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                    s.validate_b05_scenario_case(bad)
+                for field in ("input_digest", "expectation_digest"):
+                    bad = copy.deepcopy(record)
+                    bad["gated_input"][field] = "0"*64
+                    with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                        s.validate_b05_scenario_case(bad)
+                # A different raw value with the same diagnostic is not exact evidence.
+                bad = copy.deepcopy(record)
+                data = bad["gated_input"]
+                wrong_raw = raw + " "
+                data["inputs"]["eligible_employee"]["raw_address"] = wrong_raw
+                data["expectation"]["employee_address"]["raw_address"] = wrong_raw
+                data["input_digest"] = s.digest(data["inputs"])
+                data["expectation_digest"] = s.digest(data["expectation"])
+                with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                    s.validate_b05_scenario_case(bad)
+                bad = copy.deepcopy(record)
+                data = bad["gated_input"]
+                data["expectation"]["population_complete"] = False
+                data["expectation_digest"] = s.digest(data["expectation"])
+                with self.assertRaisesRegex(s.SafetyError, "B05_CASE_MISMATCH"):
+                    s.validate_b05_scenario_case(bad)
 
     def test_v2b2b1_b05_owned_setup_read_cleanup_and_digests(self):
         counts = [0, 0, 0]
@@ -3795,6 +3845,41 @@ class B05ScenarioCompilerTests(unittest.TestCase):
                 with self.subTest(case=key):
                     self.assertEqual(s.canonical(namespace[name](key, *args)),
                                      s.canonical(getattr(s, name)(key, *args)))
+
+
+    def test_v2b2b1_r2_preserve_managed_and_exact_raw_address_records(self):
+        import hashlib
+        source = Path(s.__file__).read_bytes()
+        marker = b"\n\n# C1b.2a-V2b.2b.1-R2: approved raw-address-only behavioral disposition."
+        parent, found, _ = source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(parent)).encode() + b"\0" + parent).hexdigest(),
+                         "a224b24d71ac407a4fcb6c3901ef555fc127cf7c")
+        namespace = {"__name__": "q869_v2b2b1_r2_parent", "__file__": s.__file__}
+        exec(compile(parent, "q869_v2b2b1_r2_parent", "exec"), namespace)
+        compile_parent = namespace["compile_b05_scenario_case"]
+        expected_execution = dict(source_head="e277507915c37a1c15578c6a844dbfe36989d1f4",
+            workflow_number=3298, run_id=46484605639, job_id=142080806850, attempt=1,
+            outcome="PASS", environment="PURE_PYTHON_RESOLVER")
+        self.assertEqual(len(self.MATRIX), 12)
+        self.assertEqual(len(self.GATED), 5)
+        self.assertEqual([r["case_id"] for r in namespace["b05_mandatory_case_specification"]()], self.keys)
+        for key in self.keys:
+            with self.subTest(case=key):
+                old = compile_parent(key)
+                expected = copy.deepcopy(old)
+                if key in {"B05-" + row[1] for row in self.GATED}:
+                    self.assertEqual(old["evidence_class"], "PROFILE_GATED")
+                    self.assertIn("RESOURCE_EMAIL_SHAPE_PROFILE_GATED", old["blocked_by"])
+                    expected["evidence_class"] = "NON_MANAGED_BEHAVIORAL"
+                    expected["blocked_by"].remove("EVIDENCE_DISPOSITION_REVIEW_REQUIRED")
+                    expected["gated_input"]["evidence_reference"]["historical_execution"] = expected_execution
+                    for field in ("inputs", "expectation", "input_digest", "expectation_digest"):
+                        self.assertEqual(s.canonical(old["gated_input"][field]),
+                                         s.canonical(self.cases[key]["gated_input"][field]))
+                else:
+                    self.assertEqual(old["evidence_class"], "SCHEMA_COMPATIBLE_SYNTHETIC")
+                self.assertEqual(s.canonical(expected), s.canonical(self.cases[key]))
 
 
 if __name__ == "__main__":
