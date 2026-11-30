@@ -3502,3 +3502,62 @@ def validate_b01_b03_b04_scenario_cases(candidates):
         seen[key] = candidate
     require(set(seen) == set(mandatory), "B_MPB_CASE_INVENTORY")
     return [validate_b01_b03_b04_scenario_case(seen[key]) for key in mandatory]
+# C1b.2a-V2b.2a-R1: non-managed legacy-text behavioral specification.
+# Retain the accepted compiler as the exact source prefix for replay. Only the
+# legacy-text record takes the new dispatch; managed paths remain unchanged.
+_v2b2a_specification = b01_b03_b04_mandatory_case_specification
+_v2b2a_compile = compile_b01_b03_b04_scenario_case
+_v2b2a_validate = validate_b01_b03_b04_scenario_case
+
+
+def b01_b03_b04_mandatory_case_specification():
+    records = _v2b2a_specification()
+    for record in records:
+        if record["case_id"] == "B03-LEGACY-TEXT-ONLY":
+            record["evidence_class"] = "NON_MANAGED_BEHAVIORAL"
+    return records
+
+
+def _legacy_text_behavioral_specification():
+    # Relevant subset of the exact supporting SQLite test, not its full fixture.
+    # R-TEXT's activity flags are true by the model's server defaults.
+    inputs = dict(binding="COMP-869", competency=dict(id="COMP-869", name="Surintendant", active=True),
+                  resources=[dict(id="R-ELIGIBLE", active=True, erp_active=True, competencies=None,
+                                  email=None, canonical_competency_ids=["COMP-869"]),
+                             dict(id="R-TEXT", active=True, erp_active=True, competencies="Surintendant",
+                                  email=None, canonical_competency_ids=[])])
+    # Fixed expectations, not derived from the input or an observed result.
+    expectation = dict(eligible_resource_ids=["R-ELIGIBLE"], excluded_resource_ids=["R-TEXT"],
+                       complete=True, diagnostic=None, legacy_text_confers_eligibility=False,
+                       address_authority="RESOURCE_EMAIL")
+    evidence = dict(file="tests/test_superintendent_population.py",
+                    source_blob="0656c249c4308c98bf90222d2debabc347518263",
+                    test_class="SuperintendentPopulationTests",
+                    test_method="test_canonical_membership_and_independent_active_flags",
+                    historical_execution=dict(source_head="b0075fedf709f379e244a9a3c1cf3b4478e41aa5",
+                                              workflow_number=3295, run_id=46461349199,
+                                              job_id=141998219800, attempt=1, outcome="PASS",
+                                              environment="SQLITE_IN_MEMORY"))
+    return dict(input_scope="LEGACY_TEXT_CONTROL_SUBSET", inputs=inputs, input_digest=digest(inputs),
+                expectation=expectation, expectation_digest=digest(expectation), evidence_reference=evidence)
+
+
+def compile_b01_b03_b04_scenario_case(case_id):
+    record = _v2b2a_compile(case_id)
+    if case_id == "B03-LEGACY-TEXT-ONLY":
+        record["behavioral_specification"] = _legacy_text_behavioral_specification()
+    return record
+
+
+def validate_b01_b03_b04_scenario_case(candidate):
+    if type(candidate) is not dict or candidate.get("case_id") != "B03-LEGACY-TEXT-ONLY":
+        return _v2b2a_validate(candidate)
+    expected = compile_b01_b03_b04_scenario_case("B03-LEGACY-TEXT-ONLY")
+    fields(candidate, " ".join(expected))
+    require(candidate["fixture"] is None, "B_MPB_NON_MANAGED_FIXTURE_PROHIBITED")
+    require(candidate["tier"] is None, "B_MPB_TIER_UNAUTHORIZED")
+    require(candidate["disposition"] == "BLOCKED" and candidate["physical_status"] == "NOT_RUN",
+            "B_MPB_CASE_NOT_AUTHORIZED")
+    for key in expected:
+        require(canonical(candidate[key]) == canonical(expected[key]), "B_MPB_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status", "reason")}

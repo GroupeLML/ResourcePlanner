@@ -2979,7 +2979,7 @@ class ManagerPopulationBindingScenarioTests(unittest.TestCase):
         results = s.validate_b01_b03_b04_scenario_cases(list(reversed(list(self.cases.values()))))
         self.assertEqual([x["case_id"] for x in results], list(self.cases))
         self.assertEqual([x["evidence_class"] for x in results].count("SCHEMA_COMPATIBLE_SYNTHETIC"), 15)
-        self.assertEqual([x["evidence_class"] for x in results].count("PROFILE_GATED"), 1)
+        self.assertEqual([x["evidence_class"] for x in results].count("NON_MANAGED_BEHAVIORAL"), 1)
         self.assertTrue(all(x["tier"] is None and x["disposition"] == "BLOCKED" and x["physical_status"] == "NOT_RUN"
                             for x in results))
         complete = list(self.cases.values())
@@ -3079,7 +3079,7 @@ class ManagerPopulationBindingScenarioTests(unittest.TestCase):
             self.assertEqual(resources[uid(slot)]["email"], f"Q869-B24-{slot-1:02d}-A" + "@example.invalid")
         gated = self.cases["B03-LEGACY-TEXT-ONLY"]
         self.assertIsNone(gated["fixture"])
-        self.assertEqual(gated["evidence_class"], "PROFILE_GATED")
+        self.assertEqual(gated["evidence_class"], "NON_MANAGED_BEHAVIORAL")
         self.assertEqual(gated["gated_input"], dict(model="Resource", field="competencies",
                                                     required_shape="BOUND_LABEL_TEXT_WITHOUT_CANONICAL_MEMBERSHIP"))
         with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_VALUE"):
@@ -3316,6 +3316,120 @@ class ManagerPopulationBindingScenarioTests(unittest.TestCase):
             with self.subTest(case=key):
                 self.assertEqual(s.canonical(namespace["compile_b06_b11_scenario_case"](key)),
                                  s.canonical(s.compile_b06_b11_scenario_case(key)))
+
+    def test_v2b2a_r1_independent_legacy_behavior_and_evidence(self):
+        import hashlib
+        record = self.cases["B03-LEGACY-TEXT-ONLY"]
+        self.assertIsNone(record["fixture"])
+        self.assertEqual(record["evidence_class"], "NON_MANAGED_BEHAVIORAL")
+        self.assertIn("RESOURCE_LEGACY_COMPETENCIES_FIELD_PROFILE_GATED", record["blocked_by"])
+        b = record["behavioral_specification"]
+        inputs = {"binding": "COMP-869", "competency": {"id": "COMP-869", "name": "Surintendant", "active": True},
+                  "resources": [{"id": "R-ELIGIBLE", "active": True, "erp_active": True, "competencies": None,
+                                 "email": None, "canonical_competency_ids": ["COMP-869"]},
+                                {"id": "R-TEXT", "active": True, "erp_active": True, "competencies": "Surintendant",
+                                 "email": None, "canonical_competency_ids": []}]}
+        expectation = {"eligible_resource_ids": ["R-ELIGIBLE"], "excluded_resource_ids": ["R-TEXT"],
+                       "complete": True, "diagnostic": None, "legacy_text_confers_eligibility": False,
+                       "address_authority": "RESOURCE_EMAIL"}
+        evidence = {"file": "tests/test_superintendent_population.py",
+                    "source_blob": "0656c249c4308c98bf90222d2debabc347518263",
+                    "test_class": "SuperintendentPopulationTests",
+                    "test_method": "test_canonical_membership_and_independent_active_flags",
+                    "historical_execution": {"source_head": "b0075fedf709f379e244a9a3c1cf3b4478e41aa5",
+                                             "workflow_number": 3295, "run_id": 46461349199,
+                                             "job_id": 141998219800, "attempt": 1, "outcome": "PASS",
+                                             "environment": "SQLITE_IN_MEMORY"}}
+        def independent_digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                             ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
+        self.assertEqual(b, dict(input_scope="LEGACY_TEXT_CONTROL_SUBSET", inputs=inputs,
+                                 input_digest=independent_digest(inputs), expectation=expectation,
+                                 expectation_digest=independent_digest(expectation), evidence_reference=evidence))
+        self.assertNotEqual(b["input_digest"], b["expectation_digest"])
+        source = (Path(s.__file__).resolve().parent.parent / evidence["file"]).read_bytes()
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest(),
+                         evidence["source_blob"])
+        self.assertEqual(s.validate_b01_b03_b04_scenario_case(record)["physical_status"], "NOT_RUN")
+
+    def test_v2b2a_r1_legacy_behavior_tampering_and_authority_rejection(self):
+        key = "B03-LEGACY-TEXT-ONLY"
+        for mutate in (
+            lambda b: b.pop("evidence_reference"),
+            lambda b: b.update(evidence_reference={}),
+            lambda b: b["evidence_reference"].update(file="tests/test_other.py"),
+            lambda b: b["evidence_reference"].update(source_blob="0"*40),
+            lambda b: b["evidence_reference"].update(test_class="OtherTests"),
+            lambda b: b["evidence_reference"].update(test_method="test_other"),
+            lambda b: b["evidence_reference"]["historical_execution"].update(attempt=2),
+            lambda b: b["evidence_reference"]["historical_execution"].update(environment="SQL_SERVER"),
+            lambda b: b["evidence_reference"]["historical_execution"].update(source_head="0"*40),
+            lambda b: b.pop("input_digest"),
+            lambda b: b.pop("expectation_digest"),
+            lambda b: b.update(input_digest="0"*64),
+            lambda b: b.update(expectation_digest="0"*64),
+        ):
+            bad = self.candidate(key)
+            mutate(bad["behavioral_specification"])
+            with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+                s.validate_b01_b03_b04_scenario_case(bad)
+        # Even correctly recomputed candidate digests cannot authorize wrong inputs or expectations.
+        for field, mutate in (
+            ("inputs", lambda x: x.update(binding="COMP-OTHER")),
+            ("inputs", lambda x: x["competency"].update(id="COMP-OTHER")),
+            ("inputs", lambda x: x["competency"].update(name="Other")),
+            ("inputs", lambda x: x["competency"].update(active=False)),
+            ("inputs", lambda x: x["resources"][0].update(canonical_competency_ids=[])),
+            ("inputs", lambda x: x["resources"][1].update(canonical_competency_ids=["COMP-869"])),
+            ("inputs", lambda x: x["resources"][1].update(competencies="Other")),
+            ("inputs", lambda x: x["resources"][1].update(active=False)),
+            ("inputs", lambda x: x["resources"][1].update(erp_active=False)),
+            ("expectation", lambda x: x.update(eligible_resource_ids=["R-ELIGIBLE", "R-TEXT"], excluded_resource_ids=[])),
+            ("expectation", lambda x: x.update(complete=False)),
+            ("expectation", lambda x: x.update(diagnostic="SUPERINTENDENT_BINDING_INVALID")),
+            ("expectation", lambda x: x.update(legacy_text_confers_eligibility=True)),
+            ("expectation", lambda x: x.update(address_authority="BUSINESS_CONTACT_EMAIL")),
+        ):
+            bad = self.candidate(key)
+            b = bad["behavioral_specification"]
+            mutate(b[field])
+            b[{"inputs": "input_digest", "expectation": "expectation_digest"}[field]] = s.digest(b[field])
+            with self.assertRaisesRegex(s.SafetyError, "B_MPB_CASE_MISMATCH"):
+                s.validate_b01_b03_b04_scenario_case(bad)
+        for change in (dict(fixture={}), dict(tier="T0"), dict(physical_status="PASS"),
+                       dict(disposition="READY"), dict(grants=[]), dict(ready=True),
+                       dict(evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC"), dict(blocked_by=[])):
+            with self.subTest(change=change), self.assertRaises(s.SafetyError):
+                s.validate_b01_b03_b04_scenario_case(dict(self.candidate(key), **change))
+        bad = self.candidate(key)
+        bad.pop("behavioral_specification")
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_b01_b03_b04_scenario_case(bad)
+        managed = self.candidate("B03-GLOBAL-MIXED")
+        managed["behavioral_specification"] = self.cases[key]["behavioral_specification"]
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_b01_b03_b04_scenario_case(managed)
+
+    def test_v2b2a_r1_all_fifteen_managed_records_byte_exact(self):
+        import hashlib
+        source = Path(s.__file__).read_bytes()
+        marker = b"# C1b.2a-V2b.2a-R1: non-managed legacy-text behavioral specification."
+        parent, found, _ = source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(parent)).encode() + b"\0" + parent).hexdigest(),
+                         "d122fa38ddb549bd2908997dcd3ff98a780ab1d1")
+        namespace = {"__name__": "q869_v2b2a_r1_parent", "__file__": s.__file__}
+        exec(compile(parent, "q869_v2b2a_r1_parent", "exec"), namespace)
+        keys = [f"{scenario}-{suffix}" for scenario, suffixes in self.MATRIX.items() for suffix in suffixes
+                if f"{scenario}-{suffix}" != "B03-LEGACY-TEXT-ONLY"]
+        self.assertEqual(len(keys), 15)
+        self.assertEqual(len(namespace["b01_b03_b04_mandatory_case_specification"]()), 16)
+        for key in keys:
+            with self.subTest(case=key):
+                old = namespace["compile_b01_b03_b04_scenario_case"](key)
+                self.assertEqual(s.canonical(old), s.canonical(self.cases[key]))
+                self.assertEqual(s.validate_b01_b03_b04_scenario_case(self.cases[key])["evidence_class"],
+                                 "SCHEMA_COMPATIBLE_SYNTHETIC")
 
 
 if __name__ == "__main__":
