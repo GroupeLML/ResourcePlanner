@@ -2860,6 +2860,12 @@ def compile_b06_b11_scenario_case(case_id):
         elif variant == "INCOMPLETE":
             facts["contacts"] = []
         else:
+            # The generator user still explicitly links to its own contact. At
+            # the observation seam only, that contact now claims the current
+            # employee key in the canonical RESOURCEPLANNER/EMPLOYEE namespace.
+            # This connects both components rather than merely over-returning
+            # disconnected facts. _b_identity_facts builds fresh dictionaries.
+            facts["contacts"][0]["external_id"] = current["a"]["values"]["external_id"]
             for kind, entries in _b_identity_facts(current).items():
                 facts[kind].extend(entries)
         for kind, identity_key in (("resources", "resource_id"), ("contacts", "contact_id"), ("users", "user_id")):

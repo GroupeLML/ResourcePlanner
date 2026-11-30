@@ -2667,6 +2667,116 @@ class B06B11ScenarioCompilerTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_SPECIFICATION_MISMATCH"):
             s.validate_b06_b11_scenario_case(fault)
 
+    def test_v2b1_r1_bridging_connects_and_widens_current_component(self):
+        # Use the unchanged canonical graph, not the case compiler as an oracle.
+        # Components (including ambiguous members), not aliases or root counts,
+        # distinguish a connected bridge from unrelated over-return.
+        from app.domain.communication_recipient_identity import (
+            AuthenticatedPrincipalIdentityFact, ContactIdentityFact, ERPPrincipalIdentityFact,
+            RecipientIdentity, ResourceIdentityFact, UserIdentityFact, build_recipient_identity_index,
+        )
+
+        case = self.cases["B11-BRIDGING-OBSERVATION"]
+        fixture = case["fixture"]
+
+        def root_id(slot):
+            return f"86910000-0000-4000-8000-15{slot:010d}"
+
+        current_key, generator_key = "Q869-B15-00-A", "Q869-B15-10-A"
+        self.assertNotEqual(current_key, generator_key)
+        persisted = dict(resources=[], contacts=[], users=[])
+        for offset, employee in ((0, current_key), (10, generator_key)):
+            resource, contact, user = (self.row(case, model, offset + slot) for model, slot in
+                                       (("Resource", 1), ("BusinessContact", 3), ("AppUser", 4)))
+            rv, cv, uv = (row["values"] for row in (resource, contact, user))
+            self.assertEqual((rv["id"], rv["external_id"]), (root_id(offset + 1), employee))
+            self.assertEqual((cv["id"], cv["external_system"], cv["external_entity"], cv["external_id"]),
+                             (root_id(offset + 3), "RESOURCEPLANNER", "EMPLOYEE", employee))
+            self.assertEqual((uv["id"], uv["employee_external_id"], uv["business_contact_id"]),
+                             (root_id(offset + 4), employee, root_id(offset + 3)))
+            self.assertEqual(user["references"], [ref("business_contact_id", contact)])
+            persisted["resources"].append(dict(resource_id=root_id(offset + 1), employee_external_id=employee))
+            persisted["contacts"].append(dict(contact_id=root_id(offset + 3), external_system="RESOURCEPLANNER",
+                                              external_entity="EMPLOYEE", external_id=employee))
+            persisted["users"].append(dict(user_id=root_id(offset + 4), employee_external_id=employee,
+                                           business_contact_id=root_id(offset + 3)))
+        self.assertEqual({(r["identity"]["model"], r["values"]["id"]) for r in fixture["states"][2]["rows"]
+                          if r["identity"]["model"] in ("Resource", "BusinessContact", "AppUser")},
+                         {(model, root_id(offset + slot)) for offset in (0, 10) for model, slot in
+                          (("Resource", 1), ("BusinessContact", 3), ("AppUser", 4))})
+        inputs = fixture["read_inputs"]
+        self.assertEqual(inputs["current_project_ids"], [root_id(5)])
+        self.assertEqual(inputs["excluded_project_ids"], [root_id(15)])
+        self.assertEqual(inputs["erp_principals"], [dict(project_id=root_id(5), employee_external_id=current_key)])
+        principal = inputs["generator"]
+        self.assertEqual((principal["local_user_id"], principal["employee_external_id"],
+                          principal["issuer"], principal["subject"]),
+                         (root_id(14), generator_key, "Q869-B15-10-issuer", "Q869-B15-10-subject"))
+        erp = ERPPrincipalIdentityFact(root_id(5), current_key)
+        auth = AuthenticatedPrincipalIdentityFact("Q869-B15-10-issuer", "Q869-B15-10-subject", root_id(14))
+
+        def graph(facts, **authority):
+            return build_recipient_identity_index(
+                (ResourceIdentityFact(**row) for row in facts["resources"]),
+                (ContactIdentityFact(**row) for row in facts["contacts"]),
+                (UserIdentityFact(**row) for row in facts["users"]), **authority)
+
+        current = frozenset(RecipientIdentity(kind, root_id(slot)) for kind, slot in
+                            (("RESOURCE", 1), ("CONTACT", 3), ("USER", 4)))
+        generator = frozenset(RecipientIdentity(kind, root_id(slot)) for kind, slot in
+                              (("RESOURCE", 11), ("CONTACT", 13), ("USER", 14)))
+        current_root = RecipientIdentity("USER", root_id(4))
+        generator_root = RecipientIdentity("USER", root_id(14))
+        current_index = graph({kind: rows[:1] for kind, rows in persisted.items()}, erp_principals=(erp,))
+        generator_index = graph({kind: rows[1:] for kind, rows in persisted.items()}, authenticated_principals=(auth,))
+        current_authority = current | {erp.identity}
+        generator_authority = generator | {auth.identity}
+        self.assertEqual(current_index.components[current_root], current_authority)
+        self.assertEqual(generator_index.components[generator_root], generator_authority)
+        self.assertTrue(current_authority.isdisjoint(generator_authority))
+        self.assertFalse(current_index.ambiguous | generator_index.ambiguous)
+
+        observed = case["fault"]["observation"]
+        expected = copy.deepcopy(persisted)
+        expected["contacts"][1]["external_id"] = current_key
+        self.assertEqual(observed, expected)
+        self.assertEqual(observed["users"][1], persisted["users"][1])  # direct corroboration
+        self.assertEqual(observed["contacts"][1]["contact_id"], observed["users"][1]["business_contact_id"])
+        self.assertEqual(ContactIdentityFact(**observed["contacts"][1]).employee_external_id, current_key)
+        widened = current | generator
+        observed_index = graph(observed)
+        self.assertEqual(observed_index.components[generator_root], widened)
+        self.assertEqual(observed_index.components[current_root], widened)
+        self.assertEqual(observed_index.ambiguous, widened)
+
+        def bridges(index):
+            return (current_authority < index.components[current_root] and
+                    index.components[current_root] == index.components[generator_root] ==
+                    current_authority | generator_authority)
+
+        injected = graph(observed, erp_principals=(erp,), authenticated_principals=(auth,))
+        self.assertTrue(bridges(injected))
+        self.assertEqual(injected.ambiguous, current_authority | generator_authority)
+        self.assertFalse(injected.equivalent(current_root, generator_root))
+        # Same roots, same user facts, but no connecting edge: the previous
+        # faulty mandatory representation is only disconnected over-return.
+        disconnected = graph(persisted, erp_principals=(erp,), authenticated_principals=(auth,))
+        self.assertEqual(set(disconnected.components), set(injected.components))
+        self.assertEqual(disconnected.components[current_root], current_authority)
+        self.assertEqual(disconnected.components[generator_root], generator_authority)
+        self.assertFalse(disconnected.ambiguous)
+        self.assertFalse(bridges(disconnected))
+        old_case = self.candidate(case["case_id"])
+        old_case["fault"]["observation"] = persisted
+        self.assertEqual(old_case["fixture"], fixture)
+        with self.assertRaisesRegex(s.SafetyError, "B_IDENTITY_EVIDENCE_MISMATCH"):
+            s.validate_b06_b11_scenario_case(old_case)
+        # No changed persisted image or physical reference at either read edge.
+        for i in (2, 3):
+            self.assertEqual(fixture["transitions"][i]["changes"], [])
+            self.assertEqual(fixture["states"][i]["rows"], fixture["states"][i + 1]["rows"])
+        self.assertEqual(s.validate_b06_b11_scenario_case(case)["physical_status"], "NOT_RUN")
+
     def test_v2b1_exact_path_images_and_read_only_edges(self):
         for case in self.cases.values():
             if case["fixture"] is None:
