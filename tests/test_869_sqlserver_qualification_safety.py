@@ -2210,5 +2210,251 @@ class QualificationSafetyTests(unittest.TestCase):
                 db.execute("INSERT INTO example VALUES (4, 'Q869-run-01')")
 
 
+class C08ScenarioCompilerTests(unittest.TestCase):
+    WEEK = "2030-01-07"
+    BOUNDARIES = {"C08-B0899": (899, [899]), "C08-B0900": (900, [900]),
+                  "C08-B0901": (901, [900, 1]), "C08-B1802": (1802, [900, 900, 2])}
+    SHAPES = {"C08-S-GLOBAL-EMPTY": "ACTIVE_GLOBAL_EMPTY_GROUP",
+              "C08-S-MULTI-CLASS": "ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS",
+              "C08-S-OUT-OF-WEEK": "ACTIVE_OUT_OF_WEEK_HOLIDAY"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = {key: s.compile_c08_scenario_case(key, cls.WEEK)
+                     for key in (*cls.BOUNDARIES, *cls.SHAPES)}
+
+    def candidate(self, key):
+        return copy.deepcopy(self.cases[key])
+
+    def test_v2a_c08_each_boundary_and_complete_catalogue(self):
+        for key, (count, chunks) in self.BOUNDARIES.items():
+            with self.subTest(case=key):
+                case = self.cases[key]
+                ids = case["requested_rule_ids"]
+                self.assertEqual(len(ids), count)
+                self.assertEqual(len(set(ids)), count)
+                self.assertEqual(case["batch_sizes"], chunks)
+                groups = case["ordered_groups"]
+                self.assertEqual([x["rule_id"] for x in groups], ids)
+                self.assertEqual(groups[0]["class_codes"], ["Q869-C08-A", "Q869-C08-B"])
+                self.assertTrue(all(x["class_codes"] == ["Q869-C08-A", "Q869-C08-B", "Q869-C08-Z"]
+                                    for x in groups[1:]))
+                full = case["catalogue_groups"]
+                self.assertEqual(full[:-1], groups)
+                self.assertEqual(len(full), count + 1)
+                self.assertNotIn(full[-1]["rule_id"], ids)
+                self.assertEqual(full[-1]["class_codes"], [])
+                views = [x for x in case["impact"]["rule_applicability"] if x["active"]]
+                self.assertEqual({x["identity"]["key"]["id"] for x in views},
+                                 {x["rule_id"] for x in full})
+                self.assertEqual(len(views), count + 1)
+                self.assertEqual(sum(len(x["associations"]) for x in views), 3 * count - 1)
+                self.assertEqual(case["impact"]["catalogue"], dict(mode="ALL_ACTIVE_RULES",
+                    associations="COMPLETE", date_filter=None, resource_filter=None, class_filter=None))
+
+    def test_v2a_c08_mandatory_shapes_and_intermediate_images(self):
+        global_case = self.cases["C08-S-GLOBAL-EMPTY"]
+        multi = self.cases["C08-S-MULTI-CLASS"]
+        outside = self.cases["C08-S-OUT-OF-WEEK"]
+        for case in (global_case, multi, outside):
+            impact = case["impact"]
+            active = [v for v in impact["rule_applicability"] if v["active"]]
+            self.assertEqual(len(active), 1)
+            self.assertTrue(all(not state["resource_multiplicity"] for state in impact["states"]))
+            self.assertEqual(impact["states"][0]["rows"], [])
+            self.assertEqual(impact["states"][-1]["rows"], [])
+            self.assertEqual(impact["states"][0]["rule_presence"], impact["states"][-1]["rule_presence"])
+            for state in impact["states"]:
+                self.assertEqual(state["state_digest"], s.digest({k: v for k, v in state.items()
+                                                               if k != "state_digest"}))
+                for row in state["rows"]:
+                    self.assertEqual(row["expected_row_digest"],
+                                     s.managed_row_digest(row["identity"]["model"], row["values"]))
+            self.assertTrue(all(set(state["identity"]) == {"stage", "ordinal"} for state in impact["states"]))
+        self.assertEqual(global_case["ordered_groups"][0]["class_codes"], [])
+        active = next(v for v in global_case["impact"]["rule_applicability"] if v["active"])
+        self.assertEqual(active["selector"], {"kind": "ALL_RESOURCES"})
+        self.assertEqual(active["associations"], [])
+        self.assertEqual(multi["ordered_groups"][0]["class_codes"],
+                         ["Q869-C08-A", "Q869-C08-B", "Q869-C08-Z"])
+        self.assertEqual([t["operation"] for t in multi["impact"]["transitions"]],
+            ["ADD_CONTEXT", "ADD_RULE", "ADD_MEMBERSHIP", "ACTIVATE_RULE",
+             "DEACTIVATE_RULE", "REMOVE_MEMBERSHIP", "REMOVE_RULE", "REMOVE_CONTEXT"])
+        self.assertEqual([t["operation"] for t in global_case["impact"]["transitions"]],
+                         ["ADD_RULE", "ACTIVATE_RULE", "DEACTIVATE_RULE", "REMOVE_RULE"])
+        self.assertEqual([r["start_date"] for r in outside["impact"]["regions"]], ["2030-01-23"])
+        self.assertGreater(outside["impact"]["regions"][0]["start_date"], outside["impact"]["week_end"])
+
+    def test_v2a_c08_complete_inventory_and_blocked_results(self):
+        specs = s.c08_mandatory_case_specification()
+        self.assertEqual({x["case_id"]: x["requested_boundary"] for x in specs if x["fixture_shape"] is None},
+                         {key: n for key, (n, _) in self.BOUNDARIES.items()})
+        self.assertEqual({x["case_id"]: x["fixture_shape"] for x in specs if x["requested_boundary"] is None},
+                         self.SHAPES)
+        # Complete validation re-compiles all seven cases; reversed case-list
+        # order is harmless, whereas requested rule and group order are exact.
+        results = s.validate_c08_scenario_cases(self.WEEK, list(reversed(list(self.cases.values()))))
+        self.assertEqual([x["case_id"] for x in results], [x["case_id"] for x in specs])
+        self.assertTrue(all(x["disposition"] == "BLOCKED" and x["physical_status"] == "NOT_RUN"
+            and x["tier"] is None and x["reason"] == "C08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED" for x in results))
+
+    def test_v2a_c08_missing_duplicate_substituted_unexpected_cases(self):
+        complete = list(self.cases.values())
+        for key in self.cases:
+            with self.subTest(missing=key), self.assertRaisesRegex(s.SafetyError, "C08_CASE_INVENTORY"):
+                s.validate_c08_scenario_cases(self.WEEK, [c for c in complete if c["case_id"] != key])
+        with self.assertRaisesRegex(s.SafetyError, "C08_CASE_INVENTORY"):
+            s.validate_c08_scenario_cases(self.WEEK, complete + [complete[0]])
+        unknown = dict(complete[-1], case_id="C08-UNEXPECTED")
+        with self.assertRaisesRegex(s.SafetyError, "C08_CASE_INVENTORY"):
+            s.validate_c08_scenario_cases(self.WEEK, complete[:-1] + [unknown])
+        substitute = self.candidate("C08-S-MULTI-CLASS")
+        substitute["case_id"] = "C08-S-OUT-OF-WEEK"
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUEST_SCOPE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, substitute)
+
+    def test_v2a_c08_tier_and_admission_cannot_be_invented(self):
+        case = self.cases["C08-S-GLOBAL-EMPTY"]
+        for tier in ("T0", "T2", "T4", "UNKNOWN", 899):
+            with self.subTest(tier=tier), self.assertRaisesRegex(s.SafetyError, "C08_CASE_TIER_UNAUTHORIZED"):
+                s.validate_c08_scenario_case(self.WEEK, dict(case, tier=tier))
+        for patch_values in (dict(disposition="READY"), dict(physical_status="PASS"), dict(reason="APPROVED")):
+            with self.subTest(patch=patch_values), self.assertRaisesRegex(s.SafetyError, "C08_CASE_NOT_AUTHORIZED"):
+                s.validate_c08_scenario_case(self.WEEK, dict(case, **patch_values))
+        raw = [{k: v for k, v in state.items() if k != "state_digest"} for state in case["impact"]["states"]]
+        raw[0] = dict(raw[0], identity=dict(raw[0]["identity"], tier="T0"))
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.derive_c08_offline_case_impact(self.WEEK, raw)
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_availability_impact(case["impact"])
+
+    def test_v2a_c08_exact_order_membership_empty_group_and_catalogue(self):
+        key = "C08-S-MULTI-CLASS"
+        for members in (["Q869-C08-A", "Q869-C08-B"],
+                        ["Q869-C08-A", "Q869-C08-B", "Q869-C08-Z", "Q869-C08-X"],
+                        ["Q869-C08-A", "Q869-C08-B", "Q869-C08-X"],
+                        ["Q869-C08-Z", "Q869-C08-A", "Q869-C08-B"]):
+            bad = self.candidate(key)
+            bad["ordered_groups"][0]["class_codes"] = members
+            with self.subTest(members=members), self.assertRaisesRegex(s.SafetyError, "C08_ORDERED_GROUPS_MISMATCH"):
+                s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate("C08-S-GLOBAL-EMPTY")
+        bad["ordered_groups"] = []
+        with self.assertRaisesRegex(s.SafetyError, "C08_ORDERED_GROUPS_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate(key)
+        bad["catalogue_groups"] = []
+        with self.assertRaisesRegex(s.SafetyError, "C08_CATALOGUE_GROUPS_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate(key)
+        bad["impact"]["catalogue"]["date_filter"] = self.WEEK
+        with self.assertRaisesRegex(s.SafetyError, "C08_CATALOGUE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate(key)
+        bad["batch_sizes"] = [2]
+        with self.assertRaisesRegex(s.SafetyError, "C08_BATCH_BOUNDARY_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        boundary = self.cases["C08-B0901"]
+        # A complete active catalogue cannot substitute for the requested 901 IDs.
+        bad = dict(boundary, requested_rule_ids=[g["rule_id"] for g in boundary["catalogue_groups"]])
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUEST_SCOPE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        with self.assertRaisesRegex(s.SafetyError, "C08_BATCH_BOUNDARY_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, dict(boundary, batch_sizes=[901]))
+
+    def test_v2a_c08_missing_images_row_digests_groups_and_transitions(self):
+        key = "C08-S-MULTI-CLASS"
+        bad = self.candidate(key)
+        del bad["impact"]["states"][3]
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate(key)
+        bad["impact"]["states"][4]["rows"][0]["expected_row_digest"] = "0" * 64
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate(key)
+        bad["impact"]["states"][4]["association_groups"][0]["associations"].pop()
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate("C08-S-GLOBAL-EMPTY")
+        bad["impact"]["states"][2]["association_groups"] = []
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+        for mutate in (lambda ts: ts.pop(2), lambda ts: ts[2].update(operation="REMOVE_RULE"),
+                       lambda ts: ts[2]["changes"][0].update(after_digest="0" * 64)):
+            bad = self.candidate(key)
+            mutate(bad["impact"]["transitions"])
+            with self.assertRaisesRegex(s.SafetyError, "C08_REQUIRED_TRANSITION_MISMATCH"):
+                s.validate_c08_scenario_case(self.WEEK, bad)
+        bad = self.candidate("C08-S-OUT-OF-WEEK")
+        bad["impact"]["regions"] = []
+        with self.assertRaisesRegex(s.SafetyError, "C08_REGIONS_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, bad)
+
+    def test_v2a_c08_independently_built_candidate_and_self_consistent_omission(self):
+        # Construct a candidate without using compiler-provided images or paths.
+        rid = "86900000-0000-4000-8000-050000000001"
+        identity = dict(model="ResourceAvailabilityRule", key=dict(id=rid))
+        values = dict(id=rid, legacy_id=None, resource_id=None, availability_type="Jour férié",
+            start_date=self.WEEK, end_date=self.WEEK, weekdays=None, start_time=None, end_time=None,
+            note=None, created_at="2030-01-01T00:00:00Z", updated_at="2030-01-01T00:00:00Z")
+        def rule(active):
+            row_values = dict(values, active=active)
+            return dict(identity=identity, values=row_values, alternate_keys=[], collision_keys=[],
+                        references=[], expected_row_digest=s.managed_row_digest("ResourceAvailabilityRule", row_values))
+        def path(entries):
+            return [dict(identity=dict(stage=stage, ordinal=i), rows=rows, resource_multiplicity=[],
+                rule_presence=[dict(identity=identity, present=bool(rows))],
+                association_groups=[dict(rule=identity, associations=[])] if rows else [])
+                for i, (stage, rows) in enumerate(entries)]
+        inactive, active = rule(False), rule(True)
+        group = dict(rule_id=rid, class_codes=[])
+        candidate = dict(case_id="C08-S-GLOBAL-EMPTY", tier=None, disposition="BLOCKED",
+            reason="C08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED", physical_status="NOT_RUN",
+            requested_rule_ids=[rid], batch_sizes=[1], ordered_groups=[group], catalogue_groups=[group],
+            impact=s.derive_c08_offline_case_impact(self.WEEK, path([
+                ("BASELINE", []), ("SETUP", [inactive]), ("SETUP", [active]),
+                ("CLEANUP", [inactive]), ("CLEANUP", [])])))
+        self.assertEqual(s.validate_c08_scenario_case(self.WEEK, candidate)["disposition"], "BLOCKED")
+        # This graph has complete canonical presence, associations and edges for
+        # its supplied images, but never activates the required global holiday.
+        candidate["impact"] = s.derive_c08_offline_case_impact(self.WEEK, path([
+            ("BASELINE", []), ("SETUP", [inactive]), ("CLEANUP", [])]))
+        self.assertEqual(candidate["impact"]["regions"], [])
+        with self.assertRaisesRegex(s.SafetyError, "C08_REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_c08_scenario_case(self.WEEK, candidate)
+        self.assertEqual(s.derive_c08_offline_case_impact(self.WEEK, path([
+            ("BASELINE", []), ("SETUP", [inactive]), ("CLEANUP", [])])), candidate["impact"])
+
+    def test_v2a_c08_existing_binding_cannot_substitute_for_case_inventory(self):
+        # Historical self-derived fixture requirements can only return BLOCKED.
+        # A matching graph and its old proposed paths are not case completeness.
+        a, p = impact_binding_case(global_rule=True)
+        s.validate_availability_manifest_binding(a, p)
+        results = s.validate_availability_scenario_requirements(p["availability_impact"],
+                                                                 p["scenario_requirements"], a["approval_ref"])
+        self.assertEqual(results[0]["disposition"], "BLOCKED")
+        self.assertIn("ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS", results[0]["missing_known_shapes"])
+        with self.assertRaisesRegex(s.SafetyError, "C08_CASE_INVENTORY"):
+            s.validate_c08_scenario_cases(self.WEEK, [self.cases["C08-S-GLOBAL-EMPTY"]])
+        stale = copy.deepcopy(p)
+        stale["scenario_requirements"]["paths"][0]["required_states"].pop()
+        with self.assertRaisesRegex(s.SafetyError, "PLAN_DIGEST_MISMATCH"):
+            s.validate_availability_manifest_binding(a, stale)
+        rebound = dict(a, manifest_digest=s.digest(stale))
+        with self.assertRaisesRegex(s.SafetyError, "SCENARIO_REQUIREMENTS_APPROVAL_MISMATCH"):
+            s.validate_availability_manifest_binding(rebound, stale)
+        rebound["scenario_requirements"] = copy.deepcopy(stale["scenario_requirements"])
+        with self.assertRaisesRegex(s.SafetyError, "REQUIRED_STATE_OR_IMAGE_MISMATCH"):
+            s.validate_availability_manifest_binding(rebound, stale)
+        bad = copy.deepcopy(p)
+        bad["availability_impact"] = self.cases["C08-S-GLOBAL-EMPTY"]["impact"]
+        rebound = dict(a, manifest_digest=s.digest(bad), availability_impact=bad["availability_impact"])
+        with self.assertRaisesRegex(s.SafetyError, "INVALID_FIELDS"):
+            s.validate_availability_manifest_binding(rebound, bad)
+        with self.assertRaises(s.SafetyError):
+            s.validate_plan(a, p)
+
+
 if __name__ == "__main__":
     unittest.main()

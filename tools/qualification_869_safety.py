@@ -2362,6 +2362,264 @@ def availability_scenario_case_requirements(scenario):
     return None
 
 
+# C1b.2a-V2a: independent, unallocated offline C08 case inventory. This is
+# deliberately NOT an approval/plan schema or a source of execution authority.
+_C08_CASE_SPECS = (
+    ("C08-B0899", 1, 899, None),
+    ("C08-B0900", 2, 900, None),
+    ("C08-B0901", 3, 901, None),
+    ("C08-B1802", 4, 1802, None),
+    ("C08-S-GLOBAL-EMPTY", 5, None, "ACTIVE_GLOBAL_EMPTY_GROUP"),
+    ("C08-S-MULTI-CLASS", 6, None, "ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS"),
+    ("C08-S-OUT-OF-WEEK", 7, None, "ACTIVE_OUT_OF_WEEK_HOLIDAY"),
+)
+_C08_UNALLOCATED = "C08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED"
+_C08_CASE_FIELDS = ("case_id tier disposition reason physical_status requested_rule_ids "
+                    "batch_sizes ordered_groups catalogue_groups impact")
+
+
+def c08_mandatory_case_specification():
+    """Repository obligations and controlled synthetic cases; no tier grant."""
+    require(tuple(n for _, _, n, _ in _C08_CASE_SPECS if n is not None) ==
+            _C08_BATCH_BOUNDARIES and
+            tuple(shape for _, _, _, shape in _C08_CASE_SPECS if shape is not None) ==
+            _C08_REQUIRED_SHAPES, "C08_SPECIFICATION_INCOMPLETE")
+    require(len({case for case, _, _, _ in _C08_CASE_SPECS}) == len(_C08_CASE_SPECS) and
+            len({namespace for _, namespace, _, _ in _C08_CASE_SPECS}) == len(_C08_CASE_SPECS),
+            "C08_SPECIFICATION_INCOMPLETE")
+    return [dict(case_id=case, requested_boundary=n, fixture_shape=shape,
+                 tier=None, disposition="BLOCKED", reason=_C08_UNALLOCATED,
+                 physical_status="NOT_RUN") for case, _, n, shape in _C08_CASE_SPECS]
+
+
+def derive_c08_offline_case_impact(week_start, states):
+    """Normalize a candidate's separate, tierless synthetic path.
+
+    The established impact normalizer needs a scenario/tier coordinate. T0 is
+    a private normalization slot only, never a case allocation: callers cannot
+    supply it, it is removed from every returned identity and all state digests
+    are recomputed for the neutral identities. The result is not an impact
+    contract and cannot be used in an approval or manifest.
+    """
+    require(type(states) is list, "C08_CASE_STATES")
+    inputs = []
+    for state in states:
+        fields(state, "identity rows rule_presence association_groups resource_multiplicity")
+        fields(state["identity"], "stage ordinal")
+        inputs.append(dict(state, identity=dict(state["identity"], scenario="C08", tier="T0")))
+    block = derive_availability_impact(week_start, inputs)
+    refs = {}
+    for state in block["states"]:
+        old_digest = state.pop("state_digest")
+        state["identity"] = {k: state["identity"][k] for k in ("stage", "ordinal")}
+        state["state_digest"] = digest(state)
+        refs[old_digest] = _impact_state_ref(state)
+    for transition in block["transitions"]:
+        for side in ("before", "after"):
+            transition[side] = refs[transition[side]["state_digest"]]
+    for view in block["rule_applicability"]:
+        view["state"] = refs[view["state"]["state_digest"]]
+    block["rule_applicability"] = _impact_sorted(block["rule_applicability"])
+    for region in block["regions"]:
+        for provenance in region["provenance"]:
+            # C08 has no writer or resource-class-change path.
+            require(provenance["kind"] == "RULE", "C08_CASE_WRITER_DEFERRED")
+            provenance["state"] = refs[provenance["state"]["state_digest"]]
+        region["provenance"] = _impact_sorted(region["provenance"])
+    del block["contract"]
+    del block["operational_authority"]
+    return json.loads(canonical(block))
+
+
+def _c08_row(model, values, references=()):
+    return dict(identity=derived_identity(model, values), values=values,
+                alternate_keys=derived_alternate_keys(model, values),
+                collision_keys=derived_collision_keys(model, values),
+                references=list(references), expected_row_digest=managed_row_digest(model, values))
+
+
+def _c08_reference(column, parent, target_column):
+    return dict(column=column, target_column=target_column, kind="PHYSICAL",
+                identity=parent["identity"])
+
+
+def compile_c08_scenario_case(case_id, week_start):
+    """Compile required images from fixed synthetic inputs, never observations.
+
+    Four boundary cases have exactly N requested rule identifiers and one
+    additional active catalogue control, so request size is not catalogue size.
+    Three independently mandatory shape cases use one rule each. The classes
+    use distinct uppercase ASCII suffixes with explicitly specified group order;
+    the protected SQL test and later physical SQL evidence remain authoritative
+    for actual deployed collation/order. No database, live input, fixture adapter,
+    grant, capacity inference or candidate impact is accepted by this compiler.
+    """
+    specs = c08_mandatory_case_specification()
+    require(type(case_id) is str and case_id in {x["case_id"] for x in specs},
+            "C08_CASE_IDENTITY")
+    # Fixed numeric namespace is explicit, not dependent on specification order.
+    index = next(namespace for case, namespace, _, _ in _C08_CASE_SPECS if case == case_id)
+    spec = next(x for x in specs if x["case_id"] == case_id)
+    normalize_field("date", week_start)
+    week = date.fromisoformat(week_start)
+    require(week.weekday() == 0 and week.toordinal() <= date.max.toordinal() - 16,
+            "INVALID_WEEK")
+    outside = (week + timedelta(days=16)).isoformat()
+    stamp = "2030-01-01T00:00:00Z"
+    codes = ("Q869-C08-A", "Q869-C08-B", "Q869-C08-Z")
+    boundary, shape = spec["requested_boundary"], spec["fixture_shape"]
+    if boundary is not None:
+        # Explicit synthetic controls: the first requested rule has two classes,
+        # subsequent ones three, and the extra global catalogue row has none.
+        definitions = [(week_start, codes[:2])] + [(outside, codes)] * (boundary - 1)
+        definitions.append((week_start, ()))
+    elif shape == "ACTIVE_GLOBAL_EMPTY_GROUP":
+        definitions = [(week_start, ())]
+    elif shape == "ACTIVE_MULTIPLE_CLASS_MEMBERSHIPS":
+        definitions = [(week_start, codes)]
+    else:
+        require(shape == "ACTIVE_OUT_OF_WEEK_HOLIDAY", "C08_SPECIFICATION_INCOMPLETE")
+        definitions = [(outside, codes[:2])]
+    classes = {code: _c08_row("ResourceClassConfig", dict(
+        code=code, label=code, active=True, average_hourly_cost_cad=None, version=1,
+        created_at=stamp, updated_at=stamp)) for code in codes
+        if any(code in members for _, members in definitions)}
+    context = list(classes.values())
+    inactive, active, memberships, catalogue_groups = [], [], [], []
+    for ordinal, (day, members) in enumerate(definitions, 1):
+        rid = f"86900000-0000-4000-8000-{index:02d}{ordinal:010d}"
+        values = dict(id=rid, legacy_id=None, resource_id=None,
+                      availability_type="Jour férié", start_date=day, end_date=day,
+                      weekdays=None, start_time=None, end_time=None, note=None,
+                      created_at=stamp, updated_at=stamp)
+        rule = _c08_row(_IMPACT_RULE, dict(values, active=False))
+        inactive.append(rule)
+        active.append(_c08_row(_IMPACT_RULE, dict(values, active=True)))
+        catalogue_groups.append(dict(rule_id=rid, class_codes=list(members)))
+        for code in members:
+            memberships.append(_c08_row(_IMPACT_ASSOC,
+                dict(availability_rule_id=rid, resource_class_code=code),
+                [_c08_reference("availability_rule_id", rule, "id"),
+                 _c08_reference("resource_class_code", classes[code], "code")]))
+    requested = catalogue_groups[:boundary] if boundary is not None else catalogue_groups
+    request_ids = [group["rule_id"] for group in requested]
+    # Explicit stage and operation inventory. Class-scoped holidays remain
+    # inactive until their complete memberships exist, and are deactivated
+    # before memberships are removed. The global case is synthetic only.
+    stages = [("BASELINE", [], None)]
+    if context:
+        stages.append(("SETUP", context, "ADD_CONTEXT"))
+    stages.append(("SETUP", context + inactive, "ADD_RULE"))
+    if memberships:
+        stages.append(("SETUP", context + inactive + memberships, "ADD_MEMBERSHIP"))
+    stages.append(("SETUP", context + active + memberships, "ACTIVATE_RULE"))
+    stages.append(("CLEANUP", context + inactive + memberships, "DEACTIVATE_RULE"))
+    if memberships:
+        stages.append(("CLEANUP", context + inactive, "REMOVE_MEMBERSHIP"))
+    stages.append(("CLEANUP", context, "REMOVE_RULE"))
+    if context:
+        stages.append(("CLEANUP", [], "REMOVE_CONTEXT"))
+    # Compile every required presence and group from independent row inputs.
+    universe = [row["identity"] for row in active]
+    states = []
+    for ordinal, (stage, rows, _) in enumerate(stages):
+        groups = {row["values"]["id"]: [] for row in rows if row["identity"]["model"] == _IMPACT_RULE}
+        for row in rows:
+            if row["identity"]["model"] == _IMPACT_ASSOC:
+                groups[row["values"]["availability_rule_id"]].append(row["identity"])
+        states.append(dict(identity=dict(stage=stage, ordinal=ordinal), rows=rows,
+            rule_presence=[dict(identity=identity, present=identity["key"]["id"] in groups)
+                           for identity in universe],
+            association_groups=[dict(rule=identity, associations=groups[identity["key"]["id"]])
+                                for identity in universe if identity["key"]["id"] in groups],
+            resource_multiplicity=[]))
+    impact = derive_c08_offline_case_impact(week_start, states)
+    # Check the independently specified operations and exact row-image deltas,
+    # not just the normalizer's internal consistency.
+    require(len(impact["transitions"]) == len(stages) - 1, "C08_COMPILER_TRANSITIONS")
+    for ordinal, transition in enumerate(impact["transitions"], 1):
+        old = {row_key(r["identity"]): r for r in stages[ordinal - 1][1]}
+        new = {row_key(r["identity"]): r for r in stages[ordinal][1]}
+        operation = stages[ordinal][2]
+        changes = []
+        for key in sorted(old.keys() | new.keys()):
+            before, after = old.get(key), new.get(key)
+            if before == after:
+                continue
+            changes.append(dict(identity=(after if after is not None else before)["identity"],
+                before_digest=None if before is None else before["expected_row_digest"],
+                after_digest=None if after is None else after["expected_row_digest"],
+                changed_fields=["active"] if before is not None and after is not None else []))
+        require(transition["operation"] == operation and transition["changes"] == changes and
+                transition["before"] == _impact_state_ref(impact["states"][ordinal - 1]) and
+                transition["after"] == _impact_state_ref(impact["states"][ordinal]),
+                "C08_COMPILER_TRANSITIONS")
+    # Independently specified applicability includes all active catalogue rules,
+    # even controls outside the requested batch and holidays outside the week.
+    active_ordinal = next(i for i, (_, _, op) in enumerate(stages) if op == "ACTIVATE_RULE")
+    state_ref = _impact_state_ref(impact["states"][active_ordinal])
+    regions = {}
+    for row, (day, members) in zip(active, definitions):
+        selector = (dict(kind="RESOURCE_CLASSES", class_codes=list(members)) if members
+                    else dict(kind="ALL_RESOURCES"))
+        region = dict(start_date=day, end_date=day, selector=selector)
+        entry = regions.setdefault(canonical(region), dict(region, provenance=[]))
+        entry["provenance"].append(dict(kind="RULE", state=state_ref, rule=row["identity"],
+                                        row_digest=row["expected_row_digest"]))
+    for entry in regions.values():
+        entry["provenance"] = _impact_sorted(entry["provenance"])
+    require(impact["regions"] == [regions[k] for k in sorted(regions)], "C08_COMPILER_REGIONS")
+    require(impact["catalogue"] == dict(mode="ALL_ACTIVE_RULES", associations="COMPLETE",
+                date_filter=None, resource_filter=None, class_filter=None), "C08_COMPILER_CATALOGUE")
+    return json.loads(canonical(dict(case_id=case_id, tier=None, disposition="BLOCKED",
+        reason=_C08_UNALLOCATED, physical_status="NOT_RUN", requested_rule_ids=request_ids,
+        batch_sizes=[min(900, len(request_ids) - i) for i in range(0, len(request_ids), 900)],
+        ordered_groups=requested, catalogue_groups=catalogue_groups, impact=impact)))
+
+
+def _c08_check_case_identity(case):
+    fields(case, _C08_CASE_FIELDS)
+    require(type(case["case_id"]) is str, "C08_CASE_IDENTITY")
+    require(case["tier"] is None, "C08_CASE_TIER_UNAUTHORIZED")
+    require(case["disposition"] == "BLOCKED" and case["reason"] == _C08_UNALLOCATED and
+            case["physical_status"] == "NOT_RUN", "C08_CASE_NOT_AUTHORIZED")
+
+
+def validate_c08_scenario_case(week_start, candidate):
+    """Exact comparison of one synthetic case, not inventory completeness."""
+    _c08_check_case_identity(candidate)
+    expected = compile_c08_scenario_case(candidate["case_id"], week_start)
+    for name, code in (("requested_rule_ids", "C08_REQUEST_SCOPE_MISMATCH"),
+                       ("batch_sizes", "C08_BATCH_BOUNDARY_MISMATCH"),
+                       ("ordered_groups", "C08_ORDERED_GROUPS_MISMATCH"),
+                       ("catalogue_groups", "C08_CATALOGUE_GROUPS_MISMATCH")):
+        require(canonical(candidate[name]) == canonical(expected[name]), code)
+    fields(candidate["impact"], "week_start week_end catalogue states transitions rule_applicability regions")
+    for name, code in (("week_start", "C08_CASE_WEEK_MISMATCH"),
+                       ("week_end", "C08_CASE_WEEK_MISMATCH"),
+                       ("catalogue", "C08_CATALOGUE_MISMATCH"),
+                       ("states", "C08_REQUIRED_STATE_OR_IMAGE_MISMATCH"),
+                       ("transitions", "C08_REQUIRED_TRANSITION_MISMATCH"),
+                       ("rule_applicability", "C08_APPLICABILITY_MISMATCH"),
+                       ("regions", "C08_REGIONS_MISMATCH")):
+        require(canonical(candidate["impact"][name]) == canonical(expected["impact"][name]), code)
+    return {k: expected[k] for k in ("case_id", "tier", "disposition", "reason", "physical_status")}
+
+
+def validate_c08_scenario_cases(week_start, candidates):
+    """Require all mandatory synthetic cases exactly once, with no substitutions."""
+    require(type(candidates) is list, "C08_CASE_INVENTORY")
+    seen = {}
+    mandatory = [spec["case_id"] for spec in c08_mandatory_case_specification()]
+    for case in candidates:
+        _c08_check_case_identity(case)
+        key = case["case_id"]
+        require(key in mandatory and key not in seen, "C08_CASE_INVENTORY")
+        seen[key] = case
+    require(set(seen) == set(mandatory), "C08_CASE_INVENTORY")
+    return [validate_c08_scenario_case(week_start, seen[key]) for key in mandatory]
+
+
 def _availability_known_shape_gaps(impact, pair):
     if pair[0] != "C08":
         return []
