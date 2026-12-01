@@ -3995,3 +3995,186 @@ def validate_b02_positive_cases(candidates):
         seen[key] = candidate
     require(set(seen) == set(keys), "B02_CASE_INVENTORY")
     return [validate_b02_positive_case(seen[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.2b: bounded B02 independent scalar-observation faults.
+_B02_FAULTS = (
+    ("B02-MISSING-REQUESTER-ROW", 61, "AppUser", None),
+    ("B02-MISSING-RESOURCE-ROW", 62, "Resource", None),
+    ("B02-MISSING-SHIFT-ROW", 63, "Shift", None),
+    ("B02-MISSING-REQUIREMENT-ROW", 64, "ResourceRequirement", None),
+    ("B02-MISSING-REQUEST-ROW", 65, "WorkforceRequest", None),
+    ("B02-INEXACT-SHIFT-RESOURCE", 66, "Shift", "resource_id"),
+    ("B02-INEXACT-REQUIREMENT", 67, "ResourceRequirement", "workforce_request_id"),
+    ("B02-INEXACT-REQUESTER", 68, "WorkforceRequest", "requester_user_id"),
+)
+_B02_FAULT_REJECTIONS = (
+    ("SOURCE_ROW_KEY_COVERAGE", "Missing or inexact persisted assignment recipient authority", 5),
+    ("SOURCE_ROW_KEY_COVERAGE", "Missing or inexact persisted assignment recipient authority", 5),
+    ("ASSIGNMENT_RELATIONSHIP_KEY_COVERAGE", "Missing or inexact persisted assignment relationship", 2),
+    ("ASSIGNMENT_RELATIONSHIP_KEY_COVERAGE", "Missing or inexact persisted assignment relationship", 2),
+    ("REQUEST_RELATIONSHIP_KEY_COVERAGE", "Missing or inexact persisted requester relationship", 3),
+    ("ASSIGNMENT_RELATIONSHIP_TUPLE_COMPARISON", "Contradictory or inexact persisted assignment relationship", 2),
+    ("ASSIGNMENT_RELATIONSHIP_TUPLE_COMPARISON", "Contradictory or inexact persisted assignment relationship", 2),
+    ("RAW_REQUESTER_CANONICAL_IDENTITY", "Invalid canonical recipient identity", 3),
+)
+
+
+def b02_fault_case_specification():
+    return [dict(case_id=key, scenario="B02", namespace=ns, sequence=["S", "R"],
+        obligation_source="RUNBOOK_B02", evidence_class="PROFILE_GATED",
+        tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+        reason="B02_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+        blocked_by=list(_B02_BASE_BLOCKERS + _B02_RELATIONSHIP_BLOCKERS))
+        for key, ns, _, _ in _B02_FAULTS]
+
+
+def _b02_fault_evidence(ns):
+    # Historical test mutates a yielded Shift FK or omits one yielded AppUser
+    # row, after the originating assignment is formed. It asserts a shared
+    # regex and pool release, not the exact exception messages or all eight.
+    if ns not in (61, 66):
+        return dict(scope="SOURCE_DERIVED_OBLIGATION_ONLY", execution_references=[],
+                    exact_case_executed=False)
+    return dict(scope=("OMITTED_APP_USER_OBSERVATION" if ns == 61 else "PADDED_SHIFT_RESOURCE_OBSERVATION"),
+        correspondence="ANALOGOUS_FAULT_MECHANISM_ONLY", exact_case_executed=False,
+        file="tests/test_sql_communication_canonical_acquisition.py",
+        source_blob="0d70a00979a0dae720bbf4af97b845a07f8538cf",
+        test_class="SqlCanonicalCommunicationAcquisitionTests",
+        test_method="test_inexact_assignment_relationship_and_missing_raw_address_row_fail_closed",
+        asserted_exception_type="ValueError", asserted_message_regex="persisted assignment",
+        asserted_pool_checkedout=0,
+        execution_references=[
+            dict(source_head="0d5e86c512ec49882ee3241511048dc67cc6ae2c",
+                 workflow_number=3299, run_id=46490818079, job_id=142102677455,
+                 attempt=1, outcome="PASS", environment="SQLITE_ACQUISITION"),
+            dict(source_head="42b18e6fabffd339f0b04994ead1110c19786bae",
+                 workflow_number=3302, run_id=46520768359, job_id=142208697694,
+                 attempt=1, outcome="PASS", environment="SQLITE_ACQUISITION")])
+
+
+def compile_b02_fault_case(case_id):
+    """Specify a complete scalar baseline and one post-origin read fault, not a DB fixture."""
+    require(type(case_id) is str, "B02_FAULT_CASE_IDENTITY")
+    spec = next((row for row in b02_fault_case_specification() if row["case_id"] == case_id), None)
+    require(spec is not None, "B02_FAULT_CASE_IDENTITY")
+    ns = spec["namespace"]
+    _, _, target, field = _B02_FAULTS[ns - 61]
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    label = lambda slot: f"Q869-B{ns:02d}-label-{slot:02d}"
+    address = lambda slot: f"Q869-B{ns:02d}-mail-{slot:02d}" + chr(64) + "example.invalid"
+    # The first two cases start with a present NULL email. The injected
+    # omission removes the entire scalar row, never just its email.
+    user_email = None if ns == 61 else address(4)
+    resource_email = None if ns == 62 else address(1)
+    origin = dict(project=dict(id=uid(5), number=label(5), name=label(5)),
+        workforce_request=dict(id=uid(6), project_id=uid(5), requester_user_id=uid(4),
+            requester_name=label(6), proposed_resource_id=uid(3)),
+        requirement=dict(id=uid(7), project_id=uid(5), workforce_request_id=uid(6),
+            assigned_resource_id=uid(2), origin="REQUEST", description=label(7),
+            start_date="2030-01-07", end_date="2030-01-07"),
+        shift=dict(id=uid(8), resource_requirement_id=uid(7), resource_id=uid(1),
+            work_date="2030-01-07", hours="1.00", allocation_type="Flexible"),
+        app_user=dict(id=uid(4), employee_external_id=None, business_contact_id=None,
+            email=user_email, active=True, display_name=label(4)),
+        resources=[dict(id=uid(slot), external_id=None, name=label(slot),
+            email=resource_email if slot == 1 else address(slot), active=True, erp_active=True)
+            for slot in (1, 2, 3)])
+    assignment = dict(shift_id=uid(8), requirement_id=uid(7), project_id=uid(5),
+        workforce_request_id=uid(6), resource_id=uid(1), resource_name=label(1),
+        requester=dict(user_id=uid(4), contact_id=None, display_name=label(4),
+            active=True, email=user_email),
+        resource_contact=dict(user_id=None, contact_id=None, display_name=label(1),
+            active=True, email=resource_email))
+    def read(model, columns, row):
+        return dict(model=model, match_column="id", columns=columns.split(),
+                    requested_ids=[row[0]], rows=[row])
+    # Exact column order from _capture_assignment_inputs, with one exact key
+    # per read. These are hypothetical complete observations, not SQL results.
+    complete = [
+        read("Shift", "id resource_requirement_id resource_id", [uid(8), uid(7), uid(1)]),
+        read("ResourceRequirement", "id project_id workforce_request_id", [uid(7), uid(5), uid(6)]),
+        read("WorkforceRequest", "id requester_user_id requester_name", [uid(6), uid(4), label(6)]),
+        read("AppUser", "id employee_external_id business_contact_id email active display_name",
+             [uid(4), None, None, user_email, True, label(4)]),
+        read("Resource", "id external_id name email active erp_active",
+             [uid(1), None, label(1), resource_email, True, True]),
+    ]
+    stage, message, reached = _B02_FAULT_REJECTIONS[ns - 61]
+    observed = json.loads(canonical(complete[:reached]))
+    changed = next(row for row in observed if row["model"] == target)
+    original_row = list(changed["rows"][0])
+    if field is None:
+        changed["rows"] = []
+        replacement = None
+    else:
+        idx = changed["columns"].index(field)
+        # Preserve the exact lookup key; only the returned relationship
+        # scalar is inexact. No invalid FK is installed in a physical image.
+        changed["rows"][0][idx] += " "
+        replacement = changed["rows"][0]
+    inputs = dict(scope="B02_POST_ORIGIN_SCALAR_READ_FAULT", week_start="2030-01-07",
+        project_ids=[uid(5)], originating_scalar_rows=origin, originating_assignment=assignment,
+        complete_read_plan=complete, injected_read_prefix=observed,
+        fault=dict(model=target, match_column="id", requested_id=original_row[0],
+            kind="OMIT_ROW" if field is None else "PAD_RELATIONSHIP_VALUE",
+            field=field, before_row=original_row, after_row=replacement),
+        persisted_rows_mutated=False)
+    # Independent starting obligations are fixed from the source contract,
+    # not obtained by replaying the injected observations or production code.
+    expectation = dict(complete_starting_authority=dict(
+        relationship=dict(project_id=uid(5), workforce_request_id=uid(6), requirement_id=uid(7),
+            shift_id=uid(8), requester_user_id=uid(4), actual_resource_id=uid(1),
+            requirement_assigned_resource_id=uid(2), proposed_resource_id=uid(3)),
+        roles=[
+            dict(identity=dict(kind="USER", id=uid(4)), role="REQUESTER", channel="TO",
+                relationship="PROJECT_REQUESTER", address_source="APP_USER_EMAIL",
+                raw_address=user_email, presentation_address=user_email, source_row_present=True,
+                display_name=label(4), active=True),
+            dict(identity=dict(kind="RESOURCE", id=uid(1)), role="ASSIGNED", channel="CC",
+                relationship="PROJECT_ASSIGNMENT", address_source="RESOURCE_EMAIL",
+                raw_address=resource_email, presentation_address=resource_email, source_row_present=True,
+                display_name=label(1), active=True)],
+        excluded_direct_resource_ids=[uid(2), uid(3)]),
+        rejection=dict(boundary="_capture_assignment_inputs", stage=stage,
+            exception_type="ValueError", message=message,
+            read_models_reached=["Shift", "ResourceRequirement", "WorkforceRequest", "AppUser", "Resource"][:reached],
+            recipient_authority_result=None, partial_result_accepted=False,
+            raw_requester_matches_after_trim=(True if ns == 68 else None),
+            repair_or_retry_authorized=False),
+        physical_execution_claimed=False, full_composition_evaluated=False)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=None,
+        gated_input=dict(inputs=inputs, input_digest=digest(inputs),
+            expectation=expectation, expectation_digest=digest(expectation),
+            unsupported_models=["WorkforceRequest", "ResourceRequirement", "Shift"],
+            observation_representation="SYNTHETIC_READ_FAULT_ONLY",
+            evidence_reference=_b02_fault_evidence(ns),
+            acquisition_source=dict(file="app/infrastructure/sql/communication_canonical_acquisition.py",
+                source_blob="69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1", method="_capture_assignment_inputs"),
+            read_source=dict(file="app/infrastructure/sql/communication_recipient_identity.py",
+                source_blob="96137af0cd0995976525cd80fe5f58f3bebf1771", method="_read_matches"),
+            presentation_source=dict(file="app/infrastructure/sql/project_communication_repository.py",
+                source_blob="0f948d4612647eccc8722efbe52c1aa292507b94",
+                methods=["list_assignments", "_requester", "_resource_contact"]),
+            identity_source=dict(file="app/domain/communication_recipient_identity.py",
+                source_blob="9c03de71053257cba9bb1d8f8b7c9398edfcdf39", method="RecipientIdentity.__post_init__")))))
+
+
+def validate_b02_fault_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B02_FAULT_CASE_IDENTITY")
+    expected = compile_b02_fault_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B02_FAULT_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b02_fault_cases(candidates):
+    require(type(candidates) is list, "B02_FAULT_CASE_INVENTORY")
+    keys = [key for key, _, _, _ in _B02_FAULTS]
+    seen = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B02_FAULT_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in seen, "B02_FAULT_CASE_INVENTORY")
+        seen[key] = candidate
+    require(set(seen) == set(keys), "B02_FAULT_CASE_INVENTORY")
+    return [validate_b02_fault_case(seen[key]) for key in keys]
