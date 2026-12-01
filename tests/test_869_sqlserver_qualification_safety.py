@@ -5385,7 +5385,7 @@ class B07PopulationScenarioTests(unittest.TestCase):
             self.assertIsNone(row["fixture"])
             self.assertEqual(row["managed_slice"] is not None, ns in (74,76,77))
             self.assertEqual(row["reason"], "B07_CASE_TO_TIER_AUTHORITY_UNSPECIFIED")
-            extra = {"HYPOTHETICAL_COMPARISON_ROWS_NOT_ADMITTED", "RAW_MEMBERSHIP_JOIN_KEYS_NOT_PROJECTED",
+            extra = {"HYPOTHETICAL_COMPARISON_ROWS_NOT_ADMITTED", "RAW_MEMBERSHIP_KEYS_NOT_PROJECTED",
                      "PHYSICAL_JOIN_OBLIGATION_UNRESOLVED"}
             if ns == 75:
                 extra.add("HYPOTHETICAL_NON_UUID_BINDING_PROFILE_GATED")
