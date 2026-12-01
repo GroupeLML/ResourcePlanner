@@ -4845,5 +4845,508 @@ class B02FinalScenarioCompilerTests(unittest.TestCase):
                                      s.canonical(getattr(s, name)(key, *args)))
 
 
+class B07ComparisonScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (71, "ID-CASE", "ID", "CASE"),
+        (72, "ID-ACCENT", "ID", "ACCENT"),
+        (73, "ID-TRAILING-SPACE", "ID", "TRAILING_SPACE"),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B07-" + suffix for _, suffix, _, _ in cls.MATRIX]
+        cls.records = {key: s.compile_b07_case(key) for key in cls.keys}
+
+    @staticmethod
+    def uid(ns, slot):
+        return "86910000-0000-4000-8000-" + str(ns) + str(slot).zfill(10)
+
+    @staticmethod
+    def digest(value):
+        import hashlib
+        return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode("ascii")).hexdigest()
+
+    def test_v2b2b3_fixed_inventory_and_no_admission(self):
+        records = list(self.records.values())
+        self.assertEqual([r["case_id"] for r in s.b07_case_specification()], self.keys)
+        self.assertEqual([r["case_id"] for r in s.validate_b07_cases(records[::-1])], self.keys)
+        for ns, suffix, boundary, variant in self.MATRIX:
+            row = self.records["B07-" + suffix]
+            self.assertEqual((row["namespace"], row["scenario"], row["sequence"], row["boundary"], row["variant"],
+                row["obligation_source"], row["tier"], row["disposition"], row["physical_status"]),
+                (ns, "B07", ["S", "R"], boundary, variant, "RUNBOOK_B07", None, "BLOCKED", "NOT_RUN"))
+            self.assertEqual(row["evidence_class"], "PROFILE_GATED")
+            self.assertIsNone(row["fixture"])
+            self.assertIsNotNone(row["managed_slice"])
+            self.assertEqual(row["reason"], "B07_CASE_TO_TIER_AUTHORITY_UNSPECIFIED")
+            extra = {"HYPOTHETICAL_COMPARISON_ROWS_NOT_ADMITTED", "RAW_TEXTUAL_ID_PROFILE_GATED"}
+            self.assertEqual(set(row["blocked_by"]), {
+                "CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED", "PHYSICAL_EXECUTION",
+                "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED", "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED",
+                "EVIDENCE_DISPOSITION_REVIEW_REQUIRED", "DEPLOYED_COMPARISON_UNVERIFIED",
+                "PHYSICAL_COLLISION_AND_FK_AUTHORITY_UNVERIFIED"} | extra)
+            o = row["observations"]
+            self.assertEqual(o["input_digest"], self.digest(o["inputs"]))
+            self.assertEqual(o["expectation_digest"], self.digest(o["expectation"]))
+            self.assertEqual(o["expectation"]["resource_multiplicity"], [])
+        for invalid in ([], records[:-1], records+records[:1], records[:-1]+records[:1],
+                        records[:-1]+[dict(records[-1], case_id="B08-UNAUTHORIZED")]):
+            with self.assertRaisesRegex(s.SafetyError, "B07_CASE_INVENTORY"):
+                s.validate_b07_cases(invalid)
+        with self.assertRaisesRegex(s.SafetyError, "B07_CASE_IDENTITY"):
+            s.compile_b07_case("B08-UNAUTHORIZED")
+
+    def test_v2b2b3_independent_exact_identity_query_matrix(self):
+        from app.infrastructure.sql import communication_recipient_identity as reader
+        from unittest.mock import Mock
+        for ns, suffix, _, _ in self.MATRIX:
+            o = self.records["B07-" + suffix]["observations"]
+            d, e = o["inputs"], o["expectation"]
+            p = "Q869-B%d" % ns
+            u = lambda slot: self.uid(ns, slot)
+            exact = p+"-employee"
+            other = {71:p+"-EMPLOYEE",72:p+"-employ\u00e9e",73:p+"-employee "}[ns]
+            raw = "86910000-0000-4000-8000-71ab00000001" if ns == 71 else p+"-id-e"
+            raw_other = {71:"86910000-0000-4000-8000-71AB00000001",72:p+"-id-\u00e9",73:raw+" "}[ns]
+            self.assertEqual((d["employee_exact"],d["employee_variant"]), (exact,other))
+            self.assertEqual(d["raw_textual_id_control"],dict(exact=raw,variant=raw_other,managed_admission_claimed=False))
+            self.assertTrue(d["hypothetical_comparison"])
+            self.assertFalse(d["physical_coexistence_of_candidate_rows_claimed"])
+            self.assertFalse(e["physical_comparison_claimed"])
+            fixed = (
+                ("Resource","id external_id","external_id",exact,[u(1),exact],[u(11),other]),
+                ("BusinessContact","id external_system external_entity external_id","external_id",exact,
+                 [u(3),"RESOURCEPLANNER","EMPLOYEE",exact],[u(13),"RESOURCEPLANNER","EMPLOYEE",other]),
+                ("AppUser","id employee_external_id business_contact_id","employee_external_id",exact,
+                 [u(4),exact,None],[u(14),other,None]),
+                ("Resource","id external_id","id",raw,[raw,None],[raw_other,None]),
+                ("BusinessContact","id external_system external_entity external_id","id",raw,
+                 [raw,None,None,None],[raw_other,None,None,None]),
+                ("AppUser","id employee_external_id business_contact_id","id",raw,
+                 [raw,None,None],[raw_other,None,None]),
+                ("AppUser","id employee_external_id business_contact_id","business_contact_id",raw,
+                 [u(4),None,raw],[u(14),None,raw_other]),
+            )
+            self.assertEqual(d["comparison_queries"], [dict(model=model,columns=columns.split(),
+                match_column=match,requested_keys=[key],hypothetical_returned_rows=[bad,good])
+                for model,columns,match,key,good,bad in fixed])
+            self.assertEqual(e["exact_filtered_rows"],[[row[4]] for row in fixed])
+            for model, cols, match, key, good, bad in fixed:
+                columns=tuple(getattr(getattr(reader,model),c) for c in cols.split())
+                selected=columns[cols.split().index(match)]
+                for returned, expected in (([bad,good],[good]),([good,bad],[good]),([good],[good]),([bad],[]),([],[])):
+                    session=Mock()
+                    session.execute.return_value=returned
+                    self.assertEqual(list(reader._read_matches(session,columns,selected,{key})),expected)
+                    session.execute.assert_called_once()
+                    stmt=session.execute.call_args.args[0]
+                    self.assertEqual([c.name for c in stmt.selected_columns],cols.split())
+                    self.assertEqual(list(stmt.compile().params.values()),[[key]])
+
+    def test_v2b2b3_actual_closure_and_domain_stable_link_controls(self):
+        from app.infrastructure.sql import communication_recipient_identity as reader
+        from app.domain.communication_recipient_identity import RecipientIdentity
+        from dataclasses import asdict
+        from unittest.mock import Mock
+        for ns,suffix,_,_ in self.MATRIX:
+            o=self.records["B07-"+suffix]["observations"]
+            d,e=o["inputs"],o["expectation"]
+            u=lambda slot:self.uid(ns,slot)
+            p="Q869-B%d" % ns
+            exact=p+"-employee"
+            variant={71:p+"-EMPLOYEE",72:p+"-employ\u00e9e",73:p+"-employee "}[ns]
+            rr,cr,ur=[dict(kind=k,id=u(i)) for k,i in (("RESOURCE",1),("CONTACT",3),("USER",4))]
+            initial=dict(resources=[dict(resource_id=u(1),employee_external_id=exact)],
+                contacts=[dict(contact_id=u(3),external_system="RESOURCEPLANNER",external_entity="EMPLOYEE",external_id=variant)],
+                users=[dict(user_id=u(4),employee_external_id=variant,business_contact_id=u(3))])
+            linked=copy.deepcopy(initial)
+            linked["users"][0]["employee_external_id"]=exact
+            self.assertEqual(d["roots"],[rr,cr,ur])
+            self.assertEqual(d["identity_facts"],initial)
+            self.assertEqual(d["independently_linked_facts"],linked)
+            self.assertEqual(e["canonical_roots"],[rr,cr,cr])
+            self.assertEqual(e["independently_requested_identity_roots"],[rr,cr,ur])
+            self.assertEqual(e["resource_only_closure"],dict(roots=[rr],canonical_roots=[rr],excluded_unlinked_roots=[cr,ur]))
+            self.assertEqual(e["independently_linked"],dict(closure_roots=[rr,cr,ur],
+                ambiguous=[rr,cr,ur] if ns!=73 else [],canonical_roots=[rr,cr,ur] if ns!=73 else [rr,rr,rr]))
+            self.assertEqual((e["resource_equivalent_to_variant_contact"],e["resource_equivalent_to_variant_user"],
+                e["explicit_contact_user_equivalent"],e["variant_employee_key_usable"]),(False,False,True,ns!=73))
+            self.assertEqual(e["ambiguous"],[])
+            def acquire(facts, roots):
+                # Return all hypothetical scalar rows of the selected table.
+                # The production exact-match helper, not this double, filters.
+                rows={"resources":[tuple(r.values()) for r in facts["resources"]],
+                      "business_contacts":[tuple(r.values()) for r in facts["contacts"]],
+                      "app_users":[tuple(r.values()) for r in facts["users"]]}
+                session=Mock()
+                session.execute.side_effect=lambda statement: rows[list(statement.selected_columns)[0].table.name]
+                evidence=reader.read_recipient_identity_evidence(session,[RecipientIdentity(**r) for r in roots])
+                return evidence,evidence.index()
+            evidence,index=acquire(initial,[rr])
+            self.assertEqual(json.loads(json.dumps(asdict(evidence))),dict(resources=initial["resources"],contacts=[],users=[]))
+            for facts, roots, expected, ambiguous in ((initial,[rr,cr,ur],[rr,cr,cr],[]),
+                    (linked,[rr],[rr,cr,ur] if ns!=73 else [rr,rr,rr],[rr,cr,ur] if ns!=73 else [])):
+                evidence,index=acquire(facts,roots)
+                self.assertEqual(json.loads(json.dumps(asdict(evidence))),facts)
+                self.assertEqual([asdict(index.canonical(RecipientIdentity(**r))) for r in (rr,cr,ur)],expected)
+                self.assertEqual(set(index.ambiguous),{RecipientIdentity(**r) for r in ambiguous})
+            namespace=dict(contact_id=u(13),external_system="resourceplanner",external_entity="EMPLOYEE",external_id=exact)
+            self.assertEqual(d["noncanonical_namespace"],namespace)
+            self.assertIsNone(reader.ContactIdentityFact(**namespace).employee_external_id)
+            self.assertIsNone(e["noncanonical_namespace_employee_key"])
+            self.assertTrue(e["no_name_or_address_inferred_equivalence"])
+            self.assertEqual(reader.ContactIdentityFact(**initial["contacts"][0]).employee_external_id,variant)
+            from app.domain.communication_recipient_identity import _employee_key
+            self.assertEqual(_employee_key(exact),exact)
+            self.assertEqual(_employee_key(variant),variant if ns!=73 else None)
+            self.assertNotEqual(_employee_key(exact),_employee_key(variant))
+            competitor=p+"-competitor"
+            ir=dict(kind="RESOURCE",id=u(2))
+            competing=dict(resources=[dict(resource_id=u(1),employee_external_id=exact),
+                                       dict(resource_id=u(2),employee_external_id=competitor)],
+                contacts=[dict(contact_id=u(3),external_system="RESOURCEPLANNER",
+                               external_entity="EMPLOYEE",external_id=competitor)],
+                users=[dict(user_id=u(4),employee_external_id=exact,business_contact_id=u(3))])
+            roots=[rr,ir,cr,ur]
+            self.assertEqual(d["competitor_control"],dict(
+                resource_activity=[dict(resource_id=u(1),active=True,erp_active=True),
+                                   dict(resource_id=u(2),active=False,erp_active=True)],
+                facts=competing,requested_roots=[rr],hypothetical_comparison=True))
+            self.assertEqual(e["competitor_control"],dict(closure_roots=roots,canonical_roots=roots,
+                ambiguous=roots,active_and_inactive_retained=True,fallback_authority_inferred=False))
+            evidence,index=acquire(competing,[rr])
+            self.assertEqual(json.loads(json.dumps(asdict(evidence))),competing)
+            ids=[RecipientIdentity(**r) for r in roots]
+            self.assertEqual(set(index.ambiguous),set(ids))
+            self.assertEqual([index.canonical(r) for r in ids],ids)
+            self.assertEqual(set(index.components[ids[0]]),set(ids))
+
+    def test_v2b2b3_schema_slices_preserve_exact_raw_keys_and_dependencies(self):
+        for ns,suffix,_,_ in self.MATRIX:
+            r=self.records["B07-"+suffix]
+            self.assertIsNone(r["fixture"])
+            path=r["managed_slice"]
+            states=path["states"]
+            self.assertEqual([st["identity"]["stage"] for st in states],["BASELINE","SETUP","SETUP","READ","CLEANUP","CLEANUP"])
+            self.assertEqual([len(st["rows"]) for st in states],[0,2,3,3,2,0])
+            self.assertEqual(states[2]["rows"],states[3]["rows"])
+            self.assertEqual(states[1]["rows"],states[4]["rows"])
+            self.assertEqual([x["operation"] for x in path["transitions"]],
+                             ["ADD_ROOTS","ADD_DEPENDENTS","READ_CONTROLLED_SLICE","REMOVE_DEPENDENTS","REMOVE_ROOTS"])
+            for i,st in enumerate(states):
+                self.assertEqual(st["identity"]["ordinal"],i)
+                self.assertEqual(st["resource_multiplicity"],[])
+                self.assertEqual(st["state_digest"],self.digest({k:v for k,v in st.items() if k!="state_digest"}))
+                if st["rows"]:
+                    graph,ordered,_=s.reconcile_managed_graph(st["rows"])
+                    self.assertEqual(len(graph),len(st["rows"]))
+                    self.assertEqual(len(ordered),len(st["rows"]))
+                    for row in st["rows"]:
+                        model=row["identity"]["model"]; values=row["values"]
+                        self.assertEqual(set(values),set(s.ROW_COLUMNS[model]))
+                        self.assertEqual(row["identity"],s.derived_identity(model,values))
+                        self.assertEqual(row["alternate_keys"],s.derived_alternate_keys(model,values))
+                        self.assertEqual(row["collision_keys"],s.derived_collision_keys(model,values))
+                        self.assertEqual(row["expected_row_digest"],s.managed_row_digest(model,values))
+            for i,edge in enumerate(path["transitions"]):
+                self.assertIsNone(edge["writer"])
+                self.assertEqual((edge["before_digest"],edge["after_digest"]),
+                                 (states[i]["state_digest"],states[i+1]["state_digest"]))
+            self.assertEqual(path["transitions"][2]["changes"],[])
+            rows=states[3]["rows"]
+            by_model={row["identity"]["model"]:row for row in rows}
+            self.assertEqual(set(by_model),{"Resource","BusinessContact","AppUser"})
+            p="Q869-B%d"%ns
+            prefix=p+"-00"
+            variant={71:p+"-EMPLOYEE",72:p+"-employ\u00e9e",73:p+"-employee "}[ns]
+            u=lambda slot:self.uid(ns,slot)
+            mail=lambda label:label+chr(64)+"example.invalid"
+            stamp=dict(created_at="2030-01-01T00:00:00Z",updated_at="2030-01-01T00:00:00Z")
+            values={
+                "Resource":dict(id=u(1),external_id=p+"-employee",name=prefix+"-A",email=mail(prefix+"-A"),
+                    residence_city=None,coordinator_contact_id=None,resource_class=None,competencies=None,note=None,
+                    active=True,erp_status=None,erp_active=True,erp_department_description=None,
+                    erp_department_code=None,erp_employee_class=None,erp_supervisor_external_id=None,
+                    erp_phone=None,erp_branch_code=None,erp_contact_id=None,sort_order=0,**stamp),
+                "BusinessContact":dict(id=u(3),display_name=prefix+"-contact",email=mail(prefix+"-manager"),
+                    phone=None,active=True,source="LOCAL",external_system="RESOURCEPLANNER",
+                    external_entity="EMPLOYEE",external_id=variant,version=1,**stamp),
+                "AppUser":dict(id=u(4),issuer=prefix+"-issuer",subject=prefix+"-subject",
+                    display_name=prefix+"-user",email=mail(prefix+"-local"),employee_external_id=variant,
+                    erp_user_id=None,business_contact_id=u(3),roles_json="[]",active=True,**stamp)}
+            alternatives={
+                "Resource":[dict(external_id=p+"-employee")],
+                "BusinessContact":[dict(external_system="RESOURCEPLANNER",external_entity="EMPLOYEE",external_id=variant)],
+                "AppUser":[dict(issuer=prefix+"-issuer",subject=prefix+"-subject"),dict(business_contact_id=u(3)),
+                           dict(employee_external_id=variant)]}
+            for model, v in values.items():
+                row=by_model[model]
+                self.assertEqual(row["values"],v)
+                self.assertEqual(row["identity"],dict(model=model,key=dict(id=v["id"])))
+                self.assertEqual(row["alternate_keys"],alternatives[model])
+                self.assertEqual(row["collision_keys"],[])
+                self.assertEqual(row["expected_row_digest"],self.digest(dict(schema_version=3,model=model,values=v)))
+                refs=[dict(column="business_contact_id",target_column="id",kind="PHYSICAL",
+                           identity=dict(model="BusinessContact",key=dict(id=u(3))))] if model=="AppUser" else []
+                self.assertEqual(row["references"],refs)
+            roots={by_model["Resource"]["identity"]["model"],by_model["BusinessContact"]["identity"]["model"]}
+            self.assertEqual({r["identity"]["model"] for r in states[1]["rows"]},roots)
+            self.assertEqual(path["reads"],[dict(state_digest=states[3]["state_digest"],ordinal=3,
+                inputs=dict(scope="CONTROLLED_SCHEMA_SLICE",scenario="B07"),
+                expected_obligations=dict(physical_execution=False,actual_comparison=False))])
+            s._employee_scope(variant,("B07",))
+            if ns!=71:
+                for scenarios in ((),("B07","B01"),("B01",)):
+                    with self.assertRaisesRegex(s.SafetyError,"INVALID_TOKEN"):
+                        s._employee_scope(variant,scenarios)
+            raw=r["observations"]["inputs"]["raw_textual_id_control"]
+            for model in values:
+                with self.assertRaisesRegex(s.SafetyError,"INVALID_UUID"):
+                    s.row_key(dict(model=model,key=dict(id=raw["variant"])))
+            if ns!=71:
+                with self.assertRaisesRegex(s.SafetyError,"INVALID_UUID"):
+                    s.row_key(dict(model="Resource",key=dict(id=raw["exact"])))
+
+    def test_v2b2b3_adapter_specific_exact_authority_controls(self):
+        from types import SimpleNamespace as N
+        from unittest.mock import Mock
+        from app.infrastructure.sql import communication_erp_manager_capture as erp
+        from app.infrastructure.sql import communication_rp_co_manager_capture as rp
+        from app.infrastructure.sql import communication_canonical_acquisition as direct
+        from app.infrastructure.sql import communication_manager_presentation_capture as presentation
+        from app.infrastructure.sql import communication_recipient_identity as reader
+        for ns,suffix,_,_ in self.MATRIX:
+            with self.subTest(case=suffix):
+                u=lambda slot:self.uid(ns,slot)
+                p="Q869-B%d"%ns
+                employee=p+"-employee"
+                variant={71:p+"-EMPLOYEE",72:p+"-employ\u00e9e",73:p+"-employee "}[ns]
+                raw="86910000-0000-4000-8000-71ab00000001" if ns==71 else p+"-id-e"
+                alt={71:"86910000-0000-4000-8000-71AB00000001",72:p+"-id-\u00e9",73:raw+" "}[ns]
+                label=p+"-assigned"
+                address=" "+label+chr(64)+"example.invalid "
+                other=p+"-other"+chr(64)+"example.invalid"
+                good=[raw,employee,label,address,True,True]
+                bad=[alt,variant,p+"-other",other,False,True]
+                pres=[u(11),variant,other,True,True]
+                o=self.records["B07-"+suffix]["observations"]
+                d=o["inputs"]["adapter_controls"]
+                e=o["expectation"]["adapter_controls"]
+                self.assertEqual(d,dict(
+                    erp_principal=dict(project_id=u(5),selected_columns=["id","project_manager_external_id"],
+                        raw_project_row=[u(5),employee],resolved_employee=variant),
+                    rp_nomination=dict(project_id=raw,selected_columns=["id"],raw_project_row=[raw],
+                        returned_nomination=dict(project_id=alt,business_contact_id=u(3))),
+                    direct_assignment=dict(project_id=u(5),shift_id=u(6),requirement_id=u(7),resource_id=raw,
+                        raw_shift_row=[u(6),u(7),raw],inexact_shift_row=[u(6),u(7),alt],
+                        raw_requirement_row=[u(7),u(5),None],
+                        resource_columns=["id","external_id","name","email","active","erp_active"],
+                        hypothetical_returned_rows=[bad,good],displayed_email=address.strip()),
+                    manager_presentation=dict(project_id=u(5),employee_key=employee,
+                        selected_columns=["id","external_id","email","active","erp_active"],
+                        hypothetical_returned_rows=[pres],contact_status="ABSENT",resolution_status="UNRESOLVED_USER"),
+                    physical_sql_executed=False))
+                self.assertEqual(e,dict(
+                    erp_principal=dict(error="Contradictory or inexact ERP principal resolution"),
+                    rp_nomination=dict(error="Inexact persisted RP nomination project key"),
+                    direct_assignment=dict(exact_rows=[good],resource_root=dict(kind="RESOURCE",id=raw),
+                        raw_address=address,role="ASSIGNED",channel="CC",address_source="RESOURCE_EMAIL",active=True,
+                        inexact_only_error="Missing or inexact persisted assignment recipient authority",
+                        relationship_error="Contradictory or inexact persisted assignment relationship"),
+                    manager_presentation=dict(employee_keys=[employee],raw_retained_rows=[pres] if ns==73 else [],
+                        partition_results=[[u(11)]] if ns==73 else [[]],derived_email=other if ns==73 else None,
+                        derived_active=ns==73,canonical_resource_rows=[],effective_delivery_authority_inferred=False),
+                    physical_comparison_claimed=False))
+
+                session=Mock()
+                session.execute.return_value=[(u(5),employee)]
+                primary=N(sources=(erp.PROJECT_MANAGER_SOURCE_ERP,),employee_external_id=variant)
+                with patch.object(erp,"SqlProjectManagerResolutionRepository"), \
+                     patch.object(erp,"ProjectManagerResolutionService") as resolver, \
+                     patch.object(erp,"read_recipient_identity_evidence") as closure:
+                    resolver.return_value.resolve_projects.return_value={u(5):N(primary=primary)}
+                    with self.assertRaisesRegex(ValueError,"Contradictory or inexact ERP principal resolution"):
+                        erp.capture_erp_manager_authorities(session,[u(5)])
+                    closure.assert_not_called()
+
+                session=Mock()
+                session.execute.return_value=[(raw,)]
+                with patch.object(rp,"SqlProjectManagerResolutionRepository") as repo, \
+                     patch.object(rp,"read_recipient_identity_evidence") as closure:
+                    repo.return_value.list_co_managers.return_value=[N(project_id=alt,business_contact_id=u(3))]
+                    with self.assertRaisesRegex(ValueError,"Inexact persisted RP nomination project key"):
+                        rp.capture_rp_co_manager_authorities(session,[raw])
+                    closure.assert_not_called()
+
+                participant=N(contact_id=None,user_id=None,display_name=label,active=True,email=address.strip())
+                assignment=N(shift_id=u(6),requirement_id=u(7),resource_id=raw,project_id=u(5),
+                    workforce_request_id=None,requester=None,resource_contact=participant,resource_name=label)
+                for rows,shift_key,error in (([bad,good],raw,None),([good,bad],raw,None),
+                        ([bad],raw,"Missing or inexact persisted assignment recipient authority"),
+                        ([good],alt,"Contradictory or inexact persisted assignment relationship")):
+                    session=Mock()
+                    session.execute.side_effect=[
+                        [(u(6),u(7),shift_key)],[(u(7),u(5),None)], [tuple(row) for row in rows]]
+                    if error:
+                        with self.assertRaisesRegex(ValueError,error):
+                            direct._capture_assignment_inputs(session,(assignment,),(u(5),))
+                    else:
+                        by_project,users,resources=direct._capture_assignment_inputs(session,(assignment,),(u(5),))
+                        self.assertEqual(users,set())
+                        self.assertEqual(resources,{reader.ResourceIdentityFact(raw,employee)})
+                        self.assertEqual(len(by_project[u(5)]),1)
+                        item=next(iter(by_project[u(5)].values()))
+                        candidate=item.primary
+                        self.assertEqual((candidate.identity.kind,candidate.identity.id,candidate.display_name,
+                            candidate.email,candidate.role,candidate.channel,candidate.address_source,candidate.active),
+                            ("RESOURCE",raw,label,address,"ASSIGNED","CC","RESOURCE_EMAIL",True))
+
+                session=Mock()
+                session.execute.side_effect=[[(u(5),)],[tuple(pres)]]
+                primary=N(employee_external_id=employee,app_user_id=None,business_contact_id=None,
+                    contact_active=None,resolution_status="UNRESOLVED_USER",display_name=p)
+                with patch.object(presentation,"SqlProjectManagerResolutionRepository"), \
+                     patch.object(presentation,"ProjectManagerResolutionService") as resolver:
+                    resolver.return_value.resolve_projects.return_value={u(5):N(primary=primary,co_managers=())}
+                    lookup=presentation.capture_manager_presentation(session,[u(5)])
+                self.assertEqual(lookup.employee_keys,(employee,))
+                self.assertEqual(lookup.partition_results,((u(11),),) if ns==73 else ((),))
+                self.assertEqual(lookup.derive(lookup.roles[0]),(other,True) if ns==73 else (None,False))
+                self.assertEqual([(r.resource_id,r.employee_external_id,r.raw_email,r.active,r.erp_active)
+                    for r in lookup.resources],[tuple(pres)] if ns==73 else [])
+                session=Mock()
+                session.execute.return_value=[(u(11),variant)]
+                self.assertEqual(list(reader._read_matches(session,(reader.Resource.id,reader.Resource.external_id),
+                    reader.Resource.external_id,{employee})),[])
+
+    def test_v2b2b3_immutable_source_and_historical_execution_references(self):
+        import hashlib
+        entries=(
+            ("test_sql_communication_erp_manager_capture","390a0659bc4603b95f6d0132aa784b32b79e0d61",
+             "SqlERPManagerCaptureTests","test_exact_key_filter_rejects_sqlite_collation_equivalent_match",142686195387,
+             "RESOURCE_EXTERNAL_ID_SQLITE_NOCASE_EXACT_FILTER"),
+            ("test_sql_communication_canonical_acquisition","0d70a00979a0dae720bbf4af97b845a07f8538cf",
+             "SqlCanonicalCommunicationAcquisitionTests","test_collation_variant_resource_not_added_to_exact_assigned_authority",142686195387,
+             "RESOURCE_ID_SQLITE_NOCASE_DIRECT_RAW_ADDRESS_AND_CLOSURE"),
+            ("test_sql_communication_rp_co_manager_capture","4ad50c5f37d6cb282d2332cded64602364c6f962",
+             "SqlRPCoManagerCaptureTests","test_exact_contact_key_filters_collation_equivalent_contact",142686195387,
+             "CONTACT_ID_SQLITE_NOCASE_EXACT_NOMINATION_AND_ADDRESS"),
+            ("test_sql_communication_rp_co_manager_capture","4ad50c5f37d6cb282d2332cded64602364c6f962",
+             "SqlRPCoManagerCaptureTests","test_exact_project_and_nomination_keys_under_sqlite_nocase",142686195387,
+             "PROJECT_ROOT_AND_NOMINATION_RELATIONSHIP_REJECTION_SQLITE_NOCASE"),
+            ("test_sql_communication_canonical_acquisition","0d70a00979a0dae720bbf4af97b845a07f8538cf",
+             "SqlCanonicalCommunicationAcquisitionTests","test_padded_presentation_only_resource_never_becomes_delivery_root",142686195387,
+             "SQLITE_RTRIM_PRESENTATION_ONLY_PADDED_RESOURCE_NOT_CANONICAL_ROOT"),
+            ("test_superintendent_recipient_sql","3947863043798a2e5381372621419d47c73ef6e4",
+             "SuperintendentRecipientSqlTests","test_identity_read_follows_stable_links_and_includes_inactive_competitors",142686195398,
+             "EXACT_LINKS_AND_INACTIVE_COMPETITOR_AMBIGUITY"),
+            ("test_sql_communication_manager_presentation","93ba32a315e4ba359667cfd28ee86c115c1c016e",
+             "SqlManagerPresentationTests","test_collation_equivalent_nonidentical_key_not_in_complete_scope",142686195398,
+             "SQLITE_NOCASE_NONIDENTICAL_EMPLOYEE_NOT_IN_PRESENTATION_SCOPE"),
+            ("test_sql_communication_manager_presentation","93ba32a315e4ba359667cfd28ee86c115c1c016e",
+             "SqlManagerPresentationTests","test_padded_raw_resource_identifier_retained",142686195398,
+             "SQLITE_RTRIM_RAW_PADDED_EMPLOYEE_RETAINED_BY_PRESENTATION"),
+            ("test_869_sqlserver_qualification_safety","5e3a176b9b11a52857b34a5002ff7b7f659faea2",
+             "QualificationSafetyTests","test_r1a_12_employee_roots_and_inexact_keys",142686195387,
+             "OFFLINE_B07_ONLY_PROJECT_EMPLOYEE_SCOPE_RAW_PRESERVATION_NOT_SQL"))
+        sources={
+            "identity_reader":["app/infrastructure/sql/communication_recipient_identity.py","96137af0cd0995976525cd80fe5f58f3bebf1771"],
+            "domain_identity":["app/domain/communication_recipient_identity.py","9c03de71053257cba9bb1d8f8b7c9398edfcdf39"],
+            "identity_evidence":["app/domain/communication_recipient_provenance.py","f5aabfef513e9f99bae85fc046d4bdce05750c06"],
+            "manager_presentation_domain":["app/domain/communication_recipient_authority.py","371d24ebb5a920eb5e141c1dccd774e372dcc878"],
+            "canonical_acquisition":["app/infrastructure/sql/communication_canonical_acquisition.py","69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1"],
+            "erp_manager":["app/infrastructure/sql/communication_erp_manager_capture.py","d6c1a1b32c7a81bf6d3139ff2b9279fd51f49a09"],
+            "rp_nomination":["app/infrastructure/sql/communication_rp_co_manager_capture.py","6e4bd238e2fb672f0dff86bed3685bd47ee355c6"],
+            "manager_presentation":["app/infrastructure/sql/communication_manager_presentation_capture.py","352cca01743b8ceeb8e939640a81e7eb6162d3ab"]}
+        root=Path(s.__file__).resolve().parents[1]
+        def blob(data):
+            return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+        for path,sha in sources.values():
+            self.assertEqual(blob((root/path).read_bytes()),sha)
+        for i,(file,sha,cls,method,job,scope) in enumerate(entries):
+            data=(root/"tests"/(file+".py")).read_bytes()
+            if i==8:
+                prior,found,_=data.partition(b"\n\nclass B07ComparisonScenarioTests(")
+                self.assertTrue(found)
+                data=prior+b'\n\nif __name__ == "__main__":\n    unittest.main()\n'
+            self.assertEqual(blob(data),sha)
+            self.assertIn(("class "+cls+"(").encode(),data)
+            self.assertIn(("def "+method+"(").encode(),data)
+        selected={71:(0,1,2,3,5,6,8),72:(5,8),73:(4,5,7,8)}
+        for ns,suffix,_,_ in self.MATRIX:
+            o=self.records["B07-"+suffix]["observations"]
+            self.assertEqual(o["source_references"],sources)
+            fixed=[]
+            for i in selected[ns]:
+                file,sha,cls,method,job,scope=entries[i]
+                fixed.append(dict(file="tests/"+file+".py",source_blob=sha,test_class=cls,test_method=method,
+                    scope=scope,correspondence="ANALOGOUS_BEHAVIOR_ONLY",exact_case_executed=False,
+                    execution=dict(source_head="1b1803fa90a9d2c0603cb7335bb77c289207994c",
+                        workflow_number=3304,run_id=46659839070,job_id=job,attempt=1,outcome="PASS",
+                        environment="OFFLINE_PROFILE" if i==8 else "SQLITE")))
+            self.assertEqual(o["evidence_references"],fixed)
+            wrong=copy.deepcopy(self.records["B07-"+suffix])
+            wrong["observations"]["evidence_references"][0]["exact_case_executed"]=True
+            with self.assertRaisesRegex(s.SafetyError,"B07_CASE_MISMATCH"):
+                s.validate_b07_case(wrong)
+
+    def test_v2b2b3_reject_coherent_rehashed_and_forged_authority(self):
+        for key in self.keys:
+            original=self.records[key]
+            for change in (dict(tier="T0"),dict(disposition="READY"),dict(physical_status="PASS"),
+                           dict(evidence_class="NON_MANAGED_BEHAVIORAL"),dict(grant=True),dict(blocked_by=[])):
+                with self.assertRaisesRegex(s.SafetyError,"B07_CASE_MISMATCH"):
+                    s.validate_b07_case(dict(original,**change))
+            for field in ("input_digest","expectation_digest"):
+                wrong=copy.deepcopy(original);wrong["observations"][field]="0"*64
+                with self.assertRaisesRegex(s.SafetyError,"B07_CASE_MISMATCH"):
+                    s.validate_b07_case(wrong)
+        # A different comparison-equivalent result-key spelling is internally
+        # consistent across the query inputs and fixed expected rejection.
+        for ns,key in ((71,self.keys[0]),(72,self.keys[1]),(73,self.keys[2])):
+            wrong=copy.deepcopy(self.records[key]);o=wrong["observations"]
+            d=o["inputs"]; old=d["raw_textual_id_control"]["variant"]
+            replacement={71:"86910000-0000-4000-8000-71Ab00000001",72:"Q869-B72-id-\u00e8",73:old+" "}[ns]
+            d=json.loads(json.dumps(d,ensure_ascii=False).replace(old,replacement))
+            o["inputs"]=d;o["input_digest"]=self.digest(d)
+            with self.assertRaisesRegex(s.SafetyError,"B07_CASE_MISMATCH"):
+                s.validate_b07_case(wrong)
+        for key,change in ((self.keys[0],lambda e:e.update(resource_equivalent_to_variant_user=True)),
+                           (self.keys[2],lambda e:e.update(variant_employee_key_usable=True)),
+                           (self.keys[1],lambda e:e["competitor_control"].update(ambiguous=[])),
+                           (self.keys[2],lambda e:e["adapter_controls"]["manager_presentation"].update(effective_delivery_authority_inferred=True))):
+            wrong=copy.deepcopy(self.records[key]);o=wrong["observations"]
+            change(o["expectation"]);o["expectation_digest"]=self.digest(o["expectation"])
+            with self.assertRaisesRegex(s.SafetyError,"B07_CASE_MISMATCH"):
+                s.validate_b07_case(wrong)
+
+    def test_v2b2b3_preserve_all_73_accepted_records_exact_starting_source(self):
+        import hashlib
+        source=Path(s.__file__).read_bytes()
+        marker=b"\n\n# C1b.2a-V2b.2b.3: independent B07 identity comparison specifications."
+        parent,found,_=source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob "+str(len(parent)).encode()+b"\0"+parent).hexdigest(),
+                         "f9af6afe55f6f6021a8a287b2bfc9f41b1411f5a")
+        namespace={"__name__":"q869_v2b2b3_parent","__file__":s.__file__}
+        exec(compile(parent,"q869_v2b2b3_parent","exec"),namespace)
+        c08=("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK")
+        identity=[key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row]
+        mpb=[f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes]
+        b05=["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED]
+        positive=["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES]
+        faults=["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX]
+        final=list(B02FinalScenarioCompilerTests.CASES)
+        self.assertEqual(tuple(map(len,(c08,identity,mpb,b05,positive,faults,final))),(7,16,16,17,7,8,2))
+        for name,keys,args in (("compile_c08_scenario_case",c08,("2030-01-07",)),
+            ("compile_b06_b11_scenario_case",identity,()),("compile_b01_b03_b04_scenario_case",mpb,()),
+            ("compile_b05_scenario_case",b05,()),("compile_b02_positive_case",positive,()),
+            ("compile_b02_fault_case",faults,()),("compile_b02_final_case",final,())):
+            for key in keys:
+                with self.subTest(case=key):
+                    self.assertEqual(s.canonical(namespace[name](key,*args)),s.canonical(getattr(s,name)(key,*args)))
+
+
 if __name__ == "__main__":
     unittest.main()

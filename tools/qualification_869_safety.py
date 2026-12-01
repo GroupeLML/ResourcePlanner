@@ -4407,3 +4407,269 @@ def validate_b02_final_cases(candidates):
         seen[key] = candidate
     require(set(seen) == set(keys), "B02_FINAL_CASE_INVENTORY")
     return [validate_b02_final_case(seen[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.3: independent B07 identity comparison specifications.
+# These are standalone obligations, not the actual SQL predicate evaluator.
+_B07_CASES = (
+    ("B07-ID-CASE", 71, "ID", "CASE"),
+    ("B07-ID-ACCENT", 72, "ID", "ACCENT"),
+    ("B07-ID-TRAILING-SPACE", 73, "ID", "TRAILING_SPACE"),
+)
+
+
+def b07_case_specification():
+    return [dict(case_id=key, scenario="B07", namespace=ns, sequence=["S", "R"],
+        boundary=boundary, variant=variant, obligation_source="RUNBOOK_B07",
+        evidence_class="PROFILE_GATED",
+        tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+        reason="B07_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+        blocked_by=["CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED",
+            "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED",
+            "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED", "EVIDENCE_DISPOSITION_REVIEW_REQUIRED",
+            "DEPLOYED_COMPARISON_UNVERIFIED", "PHYSICAL_COLLISION_AND_FK_AUTHORITY_UNVERIFIED"] +
+            ["HYPOTHETICAL_COMPARISON_ROWS_NOT_ADMITTED", "RAW_TEXTUAL_ID_PROFILE_GATED"])
+        for key, ns, boundary, variant in _B07_CASES]
+
+
+def _b07_evidence(ns):
+    entries = (
+        ("test_sql_communication_erp_manager_capture", "390a0659bc4603b95f6d0132aa784b32b79e0d61",
+         "SqlERPManagerCaptureTests", "test_exact_key_filter_rejects_sqlite_collation_equivalent_match",
+         142686195387, "RESOURCE_EXTERNAL_ID_SQLITE_NOCASE_EXACT_FILTER"),
+        ("test_sql_communication_canonical_acquisition", "0d70a00979a0dae720bbf4af97b845a07f8538cf",
+         "SqlCanonicalCommunicationAcquisitionTests", "test_collation_variant_resource_not_added_to_exact_assigned_authority",
+         142686195387, "RESOURCE_ID_SQLITE_NOCASE_DIRECT_RAW_ADDRESS_AND_CLOSURE"),
+        ("test_sql_communication_rp_co_manager_capture", "4ad50c5f37d6cb282d2332cded64602364c6f962",
+         "SqlRPCoManagerCaptureTests", "test_exact_contact_key_filters_collation_equivalent_contact",
+         142686195387, "CONTACT_ID_SQLITE_NOCASE_EXACT_NOMINATION_AND_ADDRESS"),
+        ("test_sql_communication_rp_co_manager_capture", "4ad50c5f37d6cb282d2332cded64602364c6f962",
+         "SqlRPCoManagerCaptureTests", "test_exact_project_and_nomination_keys_under_sqlite_nocase",
+         142686195387, "PROJECT_ROOT_AND_NOMINATION_RELATIONSHIP_REJECTION_SQLITE_NOCASE"),
+        ("test_sql_communication_canonical_acquisition", "0d70a00979a0dae720bbf4af97b845a07f8538cf",
+         "SqlCanonicalCommunicationAcquisitionTests", "test_padded_presentation_only_resource_never_becomes_delivery_root",
+         142686195387, "SQLITE_RTRIM_PRESENTATION_ONLY_PADDED_RESOURCE_NOT_CANONICAL_ROOT"),
+        ("test_superintendent_recipient_sql", "3947863043798a2e5381372621419d47c73ef6e4",
+         "SuperintendentRecipientSqlTests", "test_identity_read_follows_stable_links_and_includes_inactive_competitors",
+         142686195398, "EXACT_LINKS_AND_INACTIVE_COMPETITOR_AMBIGUITY"),
+        ("test_sql_communication_manager_presentation", "93ba32a315e4ba359667cfd28ee86c115c1c016e",
+         "SqlManagerPresentationTests", "test_collation_equivalent_nonidentical_key_not_in_complete_scope",
+         142686195398, "SQLITE_NOCASE_NONIDENTICAL_EMPLOYEE_NOT_IN_PRESENTATION_SCOPE"),
+        ("test_sql_communication_manager_presentation", "93ba32a315e4ba359667cfd28ee86c115c1c016e",
+         "SqlManagerPresentationTests", "test_padded_raw_resource_identifier_retained",
+         142686195398, "SQLITE_RTRIM_RAW_PADDED_EMPLOYEE_RETAINED_BY_PRESENTATION"),
+        ("test_869_sqlserver_qualification_safety", "5e3a176b9b11a52857b34a5002ff7b7f659faea2",
+         "QualificationSafetyTests", "test_r1a_12_employee_roots_and_inexact_keys",
+         142686195387, "OFFLINE_B07_ONLY_PROJECT_EMPLOYEE_SCOPE_RAW_PRESERVATION_NOT_SQL"),
+    )
+    selected = {71: (0, 1, 2, 3, 5, 6, 8), 72: (5, 8), 73: (4, 5, 7, 8)}[ns]
+    return [dict(file="tests/" + entries[i][0] + ".py", source_blob=entries[i][1],
+        test_class=entries[i][2], test_method=entries[i][3], scope=entries[i][5],
+        correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="1b1803fa90a9d2c0603cb7335bb77c289207994c",
+            workflow_number=3304, run_id=46659839070, job_id=entries[i][4],
+            attempt=1, outcome="PASS", environment="OFFLINE_PROFILE" if i == 8 else "SQLITE"))
+        for i in selected]
+
+
+def compile_b07_case(case_id):
+    require(type(case_id) is str, "B07_CASE_IDENTITY")
+    spec = next((r for r in b07_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B07_CASE_IDENTITY")
+    ns = spec["namespace"]
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    prefix = f"Q869-B{ns:02d}"
+    component = _b_identity_component(ns, 0, ambiguous=False, eligible=False)
+    def modify(row, **values):
+        return _bmp_modified(row, **values)
+    def root(kind, key):
+        return dict(kind=kind, id=key)
+    def query(model, cols, match, key, exact, variant):
+        return dict(model=model, columns=cols.split(), match_column=match,
+                    requested_keys=[key], hypothetical_returned_rows=[variant, exact])
+
+    roots, dependents = [], []
+    fixture = None
+    employee = prefix + "-employee"
+    variant = {71: prefix + "-EMPLOYEE", 72: prefix + "-employ\u00e9e",
+               73: prefix + "-employee "}[ns]
+    # Across different tables only. No comparison-equivalent duplicate
+    # non-null Resource external_id, PK, or contact alternate key installed.
+    a = modify(component["a"], external_id=employee)
+    c = modify(component["contact"], external_id=variant)
+    # Existing helper's user has an explicit contact reference. It remains
+    # a legitimate separately rooted component, not a link to Resource A.
+    u = modify(component["user"], employee_external_id=variant)
+    roots = [a, c]
+    dependents = [u]
+    rr, cr, ur = root("RESOURCE", uid(1)), root("CONTACT", uid(3)), root("USER", uid(4))
+    inputs = dict(scope="INDEPENDENT_ID_COMPARISON", employee_exact=employee,
+        employee_variant=variant, roots=[rr, cr, ur],
+        identity_facts=dict(resources=[dict(resource_id=uid(1), employee_external_id=employee)],
+            contacts=[dict(contact_id=uid(3), external_system="RESOURCEPLANNER",
+                           external_entity="EMPLOYEE", external_id=variant)],
+            users=[dict(user_id=uid(4), employee_external_id=variant, business_contact_id=uid(3))]),
+        hypothetical_comparison=True, physical_coexistence_of_candidate_rows_claimed=False)
+    # Actual selected columns and match positions of the three employee
+    # searches. Returned row pairs are separate hypothetical query results;
+    # a variant returned by a predicate is not a second admitted row.
+    queries = [
+        query("Resource", "id external_id", "external_id", employee,
+              [uid(1), employee], [uid(11), variant]),
+        query("BusinessContact", "id external_system external_entity external_id", "external_id", employee,
+              [uid(3), "RESOURCEPLANNER", "EMPLOYEE", employee],
+              [uid(13), "RESOURCEPLANNER", "EMPLOYEE", variant]),
+        query("AppUser", "id employee_external_id business_contact_id", "employee_external_id", employee,
+              [uid(4), employee, None], [uid(14), variant, None]),
+    ]
+    # Raw textual ID comparison is not a managed UUID admission. The case
+    # pair is UUID-shaped; accent/space pairs are short hypothetical textual
+    # keys. No comparison-equivalent physical PK/FK pair is admitted.
+    exact_id = "86910000-0000-4000-8000-71ab00000001" if ns == 71 else prefix + "-id-e"
+    variant_id = ("86910000-0000-4000-8000-71AB00000001" if ns == 71 else
+                  prefix + "-id-\u00e9" if ns == 72 else exact_id + " ")
+    queries.extend((
+        query("Resource", "id external_id", "id", exact_id,
+              [exact_id, None], [variant_id, None]),
+        query("BusinessContact", "id external_system external_entity external_id", "id", exact_id,
+              [exact_id, None, None, None], [variant_id, None, None, None]),
+        query("AppUser", "id employee_external_id business_contact_id", "id", exact_id,
+              [exact_id, None, None], [variant_id, None, None]),
+        query("AppUser", "id employee_external_id business_contact_id", "business_contact_id", exact_id,
+              [uid(4), None, exact_id], [uid(14), None, variant_id]),
+    ))
+    inputs.update(comparison_queries=queries, raw_textual_id_control=dict(
+        exact=exact_id, variant=variant_id, managed_admission_claimed=False),
+        # Separate hypothetical stable-link control: explicit contact FK
+        # reaches the contact even if its employee key is different.
+        independently_linked_facts=dict(resources=[dict(resource_id=uid(1), employee_external_id=employee)],
+            contacts=[dict(contact_id=uid(3), external_system="RESOURCEPLANNER",
+                           external_entity="EMPLOYEE", external_id=variant)],
+            users=[dict(user_id=uid(4), employee_external_id=employee, business_contact_id=uid(3))]),
+        # Exact namespace, not a normalized namespace or shared address.
+        noncanonical_namespace=dict(contact_id=uid(13), external_system="resourceplanner",
+                                     external_entity="EMPLOYEE", external_id=employee))
+    expectation = dict(exact_filtered_rows=[
+        [[uid(1), employee]],
+        [[uid(3), "RESOURCEPLANNER", "EMPLOYEE", employee]],
+        [[uid(4), employee, None]], [[exact_id, None]],
+        [[exact_id, None, None, None]], [[exact_id, None, None]],
+        [[uid(4), None, exact_id]]],
+        independently_requested_identity_roots=[rr, cr, ur],
+        resource_only_closure=dict(roots=[rr], canonical_roots=[rr], excluded_unlinked_roots=[cr, ur]),
+        canonical_roots=[rr, cr, cr], ambiguous=[],
+        resource_equivalent_to_variant_contact=False,
+        resource_equivalent_to_variant_user=False,
+        explicit_contact_user_equivalent=True,
+        variant_employee_key_usable=ns != 73,
+        independently_linked=dict(closure_roots=[rr, cr, ur],
+            ambiguous=[rr, cr, ur] if ns != 73 else [],
+            canonical_roots=[rr, cr, ur] if ns != 73 else [rr, rr, rr]),
+        noncanonical_namespace_employee_key=None,
+        no_name_or_address_inferred_equivalence=True,
+        resource_multiplicity=[], physical_comparison_claimed=False)
+
+    # Independently linked active/inactive competitors use distinct employee
+    # keys. Activity flags are scenario facts, not identity-reader columns.
+    # This hypothetical result set does not claim physical execution.
+    competitor = prefix + "-competitor"
+    ir = root("RESOURCE", uid(2))
+    inputs["competitor_control"] = dict(
+        resource_activity=[dict(resource_id=uid(1), active=True, erp_active=True),
+                           dict(resource_id=uid(2), active=False, erp_active=True)],
+        facts=dict(resources=[dict(resource_id=uid(1), employee_external_id=employee),
+                              dict(resource_id=uid(2), employee_external_id=competitor)],
+                   contacts=[dict(contact_id=uid(3), external_system="RESOURCEPLANNER",
+                                  external_entity="EMPLOYEE", external_id=competitor)],
+                   users=[dict(user_id=uid(4), employee_external_id=employee,
+                               business_contact_id=uid(3))]),
+        requested_roots=[rr], hypothetical_comparison=True)
+    expectation["competitor_control"] = dict(closure_roots=[rr, ir, cr, ur],
+        canonical_roots=[rr, ir, cr, ur], ambiguous=[rr, ir, cr, ur],
+        active_and_inactive_retained=True, fallback_authority_inferred=False)
+
+    # Source-specific subsidiary observations are independent of the seven
+    # identity-reader queries. In particular a raw relationship mismatch
+    # cannot be silently filtered, and legacy presentation is not delivery.
+    raw_address = " " + prefix + "-assigned" + chr(64) + "example.invalid "
+    other_address = prefix + "-other" + chr(64) + "example.invalid"
+    label = prefix + "-assigned"
+    good = [exact_id, employee, label, raw_address, True, True]
+    bad = [variant_id, variant, prefix + "-other", other_address, False, True]
+    presentation_row = [uid(11), variant, other_address, True, True]
+    inputs["adapter_controls"] = dict(
+        erp_principal=dict(project_id=uid(5), selected_columns=["id", "project_manager_external_id"],
+            raw_project_row=[uid(5), employee], resolved_employee=variant),
+        rp_nomination=dict(project_id=exact_id, selected_columns=["id"], raw_project_row=[exact_id],
+            returned_nomination=dict(project_id=variant_id, business_contact_id=uid(3))),
+        direct_assignment=dict(project_id=uid(5), shift_id=uid(6), requirement_id=uid(7),
+            resource_id=exact_id, raw_shift_row=[uid(6), uid(7), exact_id],
+            inexact_shift_row=[uid(6), uid(7), variant_id],
+            raw_requirement_row=[uid(7), uid(5), None],
+            resource_columns=["id", "external_id", "name", "email", "active", "erp_active"],
+            hypothetical_returned_rows=[bad, good], displayed_email=raw_address.strip()),
+        manager_presentation=dict(project_id=uid(5), employee_key=employee,
+            selected_columns=["id", "external_id", "email", "active", "erp_active"],
+            hypothetical_returned_rows=[presentation_row], contact_status="ABSENT",
+            resolution_status="UNRESOLVED_USER"),
+        physical_sql_executed=False)
+    expectation["adapter_controls"] = dict(
+        erp_principal=dict(error="Contradictory or inexact ERP principal resolution"),
+        rp_nomination=dict(error="Inexact persisted RP nomination project key"),
+        direct_assignment=dict(exact_rows=[good], resource_root=root("RESOURCE", exact_id),
+            raw_address=raw_address, role="ASSIGNED", channel="CC", address_source="RESOURCE_EMAIL",
+            active=True, inexact_only_error="Missing or inexact persisted assignment recipient authority",
+            relationship_error="Contradictory or inexact persisted assignment relationship"),
+        manager_presentation=dict(employee_keys=[employee],
+            raw_retained_rows=[presentation_row] if ns == 73 else [],
+            partition_results=[[uid(11)]] if ns == 73 else [[]],
+            derived_email=other_address if ns == 73 else None, derived_active=ns == 73,
+            canonical_resource_rows=[], effective_delivery_authority_inferred=False),
+        physical_comparison_claimed=False)
+    if roots:
+        # B07 scenario context is used only for the existing private profile
+        # validation. This path is neutral, has no tier, no writer or grant.
+        stages = [("BASELINE", "NONE", [], None, None), ("SETUP", "ADD_ROOTS", roots, None, None)]
+        if dependents:
+            stages.append(("SETUP", "ADD_DEPENDENTS", roots+dependents, None, None))
+        stages.append(("READ", "READ_CONTROLLED_SLICE", roots+dependents, None,
+                       dict(inputs=dict(scope="CONTROLLED_SCHEMA_SLICE", scenario="B07"),
+                            expected_obligations=dict(physical_execution=False, actual_comparison=False))))
+        if dependents:
+            stages.append(("CLEANUP", "REMOVE_DEPENDENTS", roots, None, None))
+        stages.append(("CLEANUP", "REMOVE_ROOTS", [], None, None))
+        fixture = _bmp_path(case_id, "B07", stages)
+    source = dict(identity_reader=["app/infrastructure/sql/communication_recipient_identity.py",
+            "96137af0cd0995976525cd80fe5f58f3bebf1771"],
+        domain_identity=["app/domain/communication_recipient_identity.py", "9c03de71053257cba9bb1d8f8b7c9398edfcdf39"],
+        identity_evidence=["app/domain/communication_recipient_provenance.py", "f5aabfef513e9f99bae85fc046d4bdce05750c06"],
+        manager_presentation_domain=["app/domain/communication_recipient_authority.py", "371d24ebb5a920eb5e141c1dccd774e372dcc878"],
+        canonical_acquisition=["app/infrastructure/sql/communication_canonical_acquisition.py", "69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1"],
+        erp_manager=["app/infrastructure/sql/communication_erp_manager_capture.py", "d6c1a1b32c7a81bf6d3139ff2b9279fd51f49a09"],
+        rp_nomination=["app/infrastructure/sql/communication_rp_co_manager_capture.py", "6e4bd238e2fb672f0dff86bed3685bd47ee355c6"],
+        manager_presentation=["app/infrastructure/sql/communication_manager_presentation_capture.py", "352cca01743b8ceeb8e939640a81e7eb6162d3ab"])
+    return json.loads(canonical(dict(spec,
+        fixture=None, managed_slice=fixture,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+                          expectation_digest=digest(expectation), evidence_references=_b07_evidence(ns),
+                          source_references=source))))
+
+
+def validate_b07_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B07_CASE_IDENTITY")
+    expected = compile_b07_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B07_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b07_cases(candidates):
+    require(type(candidates) is list, "B07_CASE_INVENTORY")
+    keys = [key for key, _, _, _ in _B07_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B07_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B07_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B07_CASE_INVENTORY")
+    return [validate_b07_case(found[key]) for key in keys]
