@@ -4673,3 +4673,223 @@ def validate_b07_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B07_CASE_INVENTORY")
     return [validate_b07_case(found[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.3: independent B07 population comparison specifications.
+# These are standalone obligations, not the actual SQL predicate evaluator.
+_B07_POP_CASES = (
+    ("B07-POP-BINDING-CASE", 74, "POP", "CASE"),
+    ("B07-POP-BINDING-ACCENT", 75, "POP", "ACCENT"),
+    ("B07-POP-BINDING-TRAILING-SPACE", 76, "POP", "TRAILING_SPACE"),
+    ("B07-POP-EXACT-MEMBERSHIP", 77, "POP", "EXACT"),
+    ("B07-POP-JOIN-COMPARISON", 78, "POP", "JOIN"),
+)
+
+
+def b07_population_case_specification():
+    return [dict(case_id=key, scenario="B07", namespace=ns, sequence=["S", "R"],
+        boundary=boundary, variant=variant, obligation_source="RUNBOOK_B07",
+        evidence_class="PROFILE_GATED",
+        tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+        reason="B07_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+        blocked_by=["CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED",
+            "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED",
+            "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED", "EVIDENCE_DISPOSITION_REVIEW_REQUIRED",
+            "DEPLOYED_COMPARISON_UNVERIFIED", "PHYSICAL_COLLISION_AND_FK_AUTHORITY_UNVERIFIED"] +
+            ["HYPOTHETICAL_COMPARISON_ROWS_NOT_ADMITTED", "RAW_MEMBERSHIP_KEYS_NOT_PROJECTED", "PHYSICAL_JOIN_OBLIGATION_UNRESOLVED"] +
+            (["HYPOTHETICAL_NON_UUID_BINDING_PROFILE_GATED"] if ns == 75 else []))
+        for key, ns, boundary, variant in _B07_POP_CASES]
+
+
+def _b07_population_evidence(ns):
+    methods = (("test_binding_diagnostics_and_valid_empty", "SQLITE_BINDING_DIAGNOSTICS_AND_VALID_EMPTY"),
+               ("test_canonical_membership_and_independent_active_flags", "SQLITE_EXACT_MEMBERSHIP_AND_INDEPENDENT_ACTIVITY"))
+    selected = (0, 1) if ns == 77 else (1,) if ns == 78 else (0,)
+    runs = (("1b1803fa90a9d2c0603cb7335bb77c289207994c", 3304, 46659839070, 142686195387),
+            ("1f1d64c4e0a30e89da50559cbbc3604bd5f42705", 3305, 46698514802, 142825262937))
+    return [dict(file="tests/test_superintendent_population.py",
+        source_blob="0656c249c4308c98bf90222d2debabc347518263",
+        test_class="SuperintendentPopulationTests", test_method=methods[i][0],
+        scope=methods[i][1], correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head=head, workflow_number=number, run_id=run, job_id=job,
+            attempt=1, outcome="PASS", environment="SQLITE"))
+        for i in selected for head, number, run, job in runs]
+
+
+def compile_b07_population_case(case_id):
+    require(type(case_id) is str, "B07_POP_CASE_IDENTITY")
+    spec = next((r for r in b07_population_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B07_POP_CASE_IDENTITY")
+    ns = spec["namespace"]
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    prefix = f"Q869-B{ns:02d}"
+    def modify(row, **values):
+        return _bmp_modified(row, **values)
+    def root(kind, key):
+        return dict(kind=kind, id=key)
+    roots, dependents = [], []
+    fixture = None
+    bound_id = "8692a000-0000-4000-8000-" + f"{ns:02d}" + "0000000090"
+    if ns == 75:
+        bound_id = prefix + "-comp-e"
+    variant = {74: bound_id.upper(), 75: prefix + "-comp-\u00e9",
+               76: bound_id + " "}.get(ns, bound_id)
+    bound = None if ns in (75, 78) else _bmp_row("Competency", dict(id=bound_id,
+        name=prefix + "-bound", description=None, active=True, sort_order=0,
+        resource_class_code=None, resource_class_version=1,
+        created_at=_B_MPB_STAMP, updated_at=_B_MPB_STAMP))
+    # Exact member, local inactive, ERP inactive, unrelated active root.
+    offsets = (0, 10, 20, 30, 40, 50) if ns == 77 else (0, 10, 20, 30)
+    resources = [modify(_b_identity_component(ns, off, ambiguous=False)["a"],
+                 active=off != 10, erp_active=off != 20,
+                 email=None if off == 40 else prefix + f"-{off:02d}-A" + chr(64) + "example.invalid")
+                 for off in offsets]
+    scalar_resources = [dict(id=uid(off+1), active=off != 10, erp_active=off != 20,
+                             name=prefix + f"-{off:02d}-A",
+                             email=None if off == 40 else prefix + f"-{off:02d}-A" + chr(64) + "example.invalid")
+                        for off in offsets]
+    member_slots = (1, 11, 21, 41) if ns == 77 else (1, 11, 21)
+    other_id = "8692a000-0000-4000-8000-770000000091"
+    memberships = [dict(competency_id=bound_id, resource_id=uid(i)) for i in member_slots]
+    exact_row = [bound_id, True, uid(1), scalar_resources[0]["name"], scalar_resources[0]["email"]]
+    empty_row = [bound_id, True, None, None, None]
+    exact_rows = [exact_row, empty_row, empty_row]
+    if ns == 77:
+        memberships.append(dict(competency_id=other_id, resource_id=uid(31)))
+        # Unsorted eligible results, with null rows from inactive members.
+        exact_rows = [[bound_id, True, uid(41), scalar_resources[4]["name"], None],
+                      empty_row, exact_row, empty_row]
+    inputs = dict(scope="INDEPENDENT_POP_COMPARISON", bound_competency=dict(id=bound_id, active=True),
+        configured_binding=variant, resources=scalar_resources,
+        memberships=memberships,
+        selected_columns=["Competency.id", "Competency.active", "Resource.id", "Resource.name", "Resource.email"],
+        hypothetical_returned_rows=[] if ns == 76 else exact_rows,
+        raw_membership_keys_projected=False, comparison_behavior_verified=False)
+    if bound is not None:
+        roots = [bound] + resources
+        if ns == 77:
+            other = _bmp_modified(bound, id=other_id, name=prefix + "-other")
+            roots.append(other)
+            inputs["unrelated_competency"] = dict(id=other_id, active=True)
+        by_id = {r["values"]["id"]: r for r in roots if r["identity"]["model"] == "Resource"}
+        competencies = {r["values"]["id"]: r for r in roots if r["identity"]["model"] == "Competency"}
+        dependents = [_bmp_row("ResourceCompetency", membership,
+                      [_b_identity_reference("resource_id", by_id[membership["resource_id"]]),
+                       _b_identity_reference("competency_id", competencies[membership["competency_id"]])])
+                      for membership in memberships]
+    if ns == 78:
+        # SQL performs the two joins; Python cannot inspect the unselected
+        # FK spelling. The conditional outcome is not a physical grant.
+        inputs["hypothetical_join_controls"] = [
+            dict(column=column, comparison=mode, parent_key=key, raw_fk=raw_fk,
+                 selected_row=[key if column == "competency_id" else bound_id, True,
+                               key if column == "resource_id" else uid(1),
+                               scalar_resources[0]["name"], scalar_resources[0]["email"]],
+                 configured_binding=key if column == "competency_id" else bound_id,
+                 physical_fk_acceptance_claimed=False)
+            for column in ("competency_id", "resource_id")
+            for mode, key, raw_fk in (
+                ("CASE", prefix + "-join-e", prefix + "-join-E"),
+                ("ACCENT", prefix + "-join-e", prefix + "-join-\u00e9"),
+                ("TRAILING_SPACE", prefix + "-join-e", prefix + "-join-e "))]
+        inputs["hypothetical_join_control_note"] = "CONDITIONAL_ON_SQL_RETURNING_EXACT_COMPETENCY_AND_ELIGIBLE_RESOURCE"
+    first = dict(resource_id=uid(1), display_name=scalar_resources[0]["name"], email=scalar_resources[0]["email"])
+    eligible = [first] + ([dict(resource_id=uid(41), display_name=scalar_resources[4]["name"], email=None)] if ns == 77 else [])
+    expectation = dict(competency_id=variant, complete=ns in (77,78),
+        diagnostic=None if ns in (77,78) else "SUPERINTENDENT_BINDING_INVALID",
+        employees=eligible if ns in (77,78) else [],
+        query_executed=ns != 76, actual_sql_predicate_executed=False,
+        exact_binding_control=dict(configured=bound_id, complete=True, eligible_resource_ids=[row["resource_id"] for row in eligible]),
+        independent_identity_roots=[root("RESOURCE", uid(off+1)) for off in offsets],
+        noneligible_not_globally_excluded_from_identity=True, resource_multiplicity=[])
+    if ns == 78:
+        expectation["conditional_join_controls"] = [
+            dict(column=column, comparison=mode, complete=True, diagnostic=None,
+                 competency_id=prefix + "-join-e" if column == "competency_id" else bound_id,
+                 employees=[dict(resource_id=prefix + "-join-e" if column == "resource_id" else uid(1),
+                                 display_name=scalar_resources[0]["name"], email=scalar_resources[0]["email"])])
+            for column in ("competency_id", "resource_id")
+            for mode in ("CASE", "ACCENT", "TRAILING_SPACE")]
+        expectation["conditional_join_result_only"] = True
+        expectation["raw_fk_exact_recheck_available"] = False
+        expectation["physical_membership_authority_established"] = False
+
+    # Separate selected-row observations from hypothetical physical membership.
+    # The configured variant is not necessarily malformed: if an exact active
+    # returned row has that spelling, it is a valid binding (except padding).
+    compare = variant if ns <= 76 else bound_id.upper()
+    comparison_row = [compare, True, uid(1), first["display_name"], first["email"]]
+    observations, outcomes = [], []
+    def control(key, configured, rows, observed_id, diagnostic, employees, calls):
+        observations.append(dict(control=key, configured=configured, returned_rows=rows))
+        outcomes.append(dict(control=key, competency_id=observed_id, complete=diagnostic is None,
+            diagnostic=None if diagnostic is None else "SUPERINTENDENT_BINDING_" + diagnostic,
+            employees=employees, query_calls=calls))
+    control("MISSING", None, [exact_row], None, "MISSING", [], 0)
+    control("BLANK", "  ", [exact_row], None, "MISSING", [], 0)
+    control("PADDED_CONFIG", bound_id+" ", [exact_row], bound_id+" ", "INVALID", [], 0)
+    control("OVERLENGTH", "x"*37, [exact_row], "x"*37, "INVALID", [], 0)
+    control("NO_ROWS", bound_id, [], bound_id, "INVALID", [], 1)
+    control("EXACT_ACTIVE", bound_id, [exact_row], bound_id, None, [first], 1)
+    control("VALID_EMPTY", bound_id, [empty_row], bound_id, None, [], 1)
+    control("INACTIVE", bound_id, [[bound_id,False,None,None,None]], bound_id, "INACTIVE", [], 1)
+    control("INEXACT_RETURN", bound_id, [comparison_row], bound_id, "INVALID", [], 1)
+    control("MIXED_EXACT_FIRST", bound_id, [exact_row,comparison_row], bound_id, "INVALID", [], 1)
+    control("MIXED_VARIANT_FIRST", bound_id, [comparison_row,exact_row], bound_id, "INVALID", [], 1)
+    control("VARIANT_CONFIG", compare, [exact_row], compare, "INVALID", [], 0 if ns == 76 else 1)
+    control("EXACT_VARIANT_RETURN", compare, [comparison_row], compare, "INVALID" if ns == 76 else None,
+        [] if ns == 76 else [first], 0 if ns == 76 else 1)
+    if ns == 77:
+        control("MEMBERSHIP_ORDER", bound_id, exact_rows, bound_id, None, eligible, 1)
+        raw = dict(resource_id=uid(1), display_name=" "+first["display_name"]+" ", email=" "+first["email"]+" ")
+        control("RAW_SELECTED_VALUES", bound_id, [[bound_id,True,uid(1),raw["display_name"],raw["email"]]],
+            bound_id, None, [raw], 1)
+        expectation["membership_control"] = dict(eligible=[uid(1),uid(41)], local_inactive=[uid(11)],
+            erp_inactive=[uid(21)], unrelated=[uid(31)], absent=[uid(51)],
+            raw_padded_selected_values_hypothetical=True, delivery_authority_inferred=False)
+    inputs["binding_controls"] = observations
+    expectation["binding_controls"] = outcomes
+    expectation["delivery_authority_inferred"] = False
+    expectation["physical_comparison_claimed"] = False
+    if roots:
+        # B07 scenario context is used only for the existing private profile
+        # validation. This path is neutral, has no tier, no writer or grant.
+        stages = [("BASELINE", "NONE", [], None, None), ("SETUP", "ADD_ROOTS", roots, None, None)]
+        if dependents:
+            stages.append(("SETUP", "ADD_DEPENDENTS", roots+dependents, None, None))
+        stages.append(("READ", "READ_CONTROLLED_SLICE", roots+dependents, None,
+                       dict(inputs=dict(scope="CONTROLLED_SCHEMA_SLICE", scenario="B07"),
+                            expected_obligations=dict(physical_execution=False, actual_comparison=False))))
+        if dependents:
+            stages.append(("CLEANUP", "REMOVE_DEPENDENTS", roots, None, None))
+        stages.append(("CLEANUP", "REMOVE_ROOTS", [], None, None))
+        fixture = _bmp_path(case_id, "B07", stages)
+    source = dict(population_reader=["app/infrastructure/sql/project_communication_repository.py",
+            "0f948d4612647eccc8722efbe52c1aa292507b94"],
+        population_domain=["app/domain/superintendent_population.py",
+            "dbc6b6972ab76cf441287eb8d878030518d6c91a"],
+        population_fragment="f2febe3b9bccf4e065483942861c5a6faef059f5")
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=fixture,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+                          expectation_digest=digest(expectation), evidence_references=_b07_population_evidence(ns),
+                          source_references=source))))
+
+
+def validate_b07_population_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B07_POP_CASE_IDENTITY")
+    expected = compile_b07_population_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B07_POP_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b07_population_cases(candidates):
+    require(type(candidates) is list, "B07_POP_CASE_INVENTORY")
+    keys = [key for key, _, _, _ in _B07_POP_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B07_POP_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B07_POP_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B07_POP_CASE_INVENTORY")
+    return [validate_b07_population_case(found[key]) for key in keys]

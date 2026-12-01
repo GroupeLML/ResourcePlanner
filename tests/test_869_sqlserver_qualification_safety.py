@@ -5348,5 +5348,436 @@ class B07ComparisonScenarioTests(unittest.TestCase):
                     self.assertEqual(s.canonical(namespace[name](key,*args)),s.canonical(getattr(s,name)(key,*args)))
 
 
+class B07PopulationScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (74, "POP-BINDING-CASE", "POP", "CASE"),
+        (75, "POP-BINDING-ACCENT", "POP", "ACCENT"),
+        (76, "POP-BINDING-TRAILING-SPACE", "POP", "TRAILING_SPACE"),
+        (77, "POP-EXACT-MEMBERSHIP", "POP", "EXACT"),
+        (78, "POP-JOIN-COMPARISON", "POP", "JOIN"),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B07-" + suffix for _, suffix, _, _ in cls.MATRIX]
+        cls.records = {key: s.compile_b07_population_case(key) for key in cls.keys}
+
+    @staticmethod
+    def uid(ns, slot):
+        return "86910000-0000-4000-8000-" + str(ns) + str(slot).zfill(10)
+
+    @staticmethod
+    def digest(value):
+        import hashlib
+        return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode("ascii")).hexdigest()
+
+    def test_v2b2b3b_fixed_inventory_and_no_admission(self):
+        records = list(self.records.values())
+        self.assertEqual([r["case_id"] for r in s.b07_population_case_specification()], self.keys)
+        self.assertEqual([r["case_id"] for r in s.validate_b07_population_cases(records[::-1])], self.keys)
+        for ns, suffix, boundary, variant in self.MATRIX:
+            row = self.records["B07-" + suffix]
+            self.assertEqual((row["namespace"], row["scenario"], row["sequence"], row["boundary"], row["variant"],
+                row["obligation_source"], row["tier"], row["disposition"], row["physical_status"]),
+                (ns, "B07", ["S", "R"], boundary, variant, "RUNBOOK_B07", None, "BLOCKED", "NOT_RUN"))
+            self.assertEqual(row["evidence_class"], "PROFILE_GATED")
+            self.assertIsNone(row["fixture"])
+            self.assertEqual(row["managed_slice"] is not None, ns in (74,76,77))
+            self.assertEqual(row["reason"], "B07_CASE_TO_TIER_AUTHORITY_UNSPECIFIED")
+            extra = {"HYPOTHETICAL_COMPARISON_ROWS_NOT_ADMITTED", "RAW_MEMBERSHIP_JOIN_KEYS_NOT_PROJECTED",
+                     "PHYSICAL_JOIN_OBLIGATION_UNRESOLVED"}
+            if ns == 75:
+                extra.add("HYPOTHETICAL_NON_UUID_BINDING_PROFILE_GATED")
+            self.assertEqual(set(row["blocked_by"]), {
+                "CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED", "PHYSICAL_EXECUTION",
+                "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED", "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED",
+                "EVIDENCE_DISPOSITION_REVIEW_REQUIRED", "DEPLOYED_COMPARISON_UNVERIFIED",
+                "PHYSICAL_COLLISION_AND_FK_AUTHORITY_UNVERIFIED"} | extra)
+            o = row["observations"]
+            self.assertEqual(o["input_digest"], self.digest(o["inputs"]))
+            self.assertEqual(o["expectation_digest"], self.digest(o["expectation"]))
+            self.assertEqual(o["expectation"]["resource_multiplicity"], [])
+        for invalid in ([], records[:-1], records+records[:1], records[:-1]+records[:1],
+                        records[:-1]+[dict(records[-1], case_id="B08-UNAUTHORIZED")]):
+            with self.assertRaisesRegex(s.SafetyError, "B07_POP_CASE_INVENTORY"):
+                s.validate_b07_population_cases(invalid)
+        with self.assertRaisesRegex(s.SafetyError, "B07_POP_CASE_IDENTITY"):
+            s.compile_b07_population_case("B08-UNAUTHORIZED")
+
+    @staticmethod
+    def expected_binding(ns):
+        p="Q869-B%d"%ns
+        bound=p+"-comp-e" if ns==75 else "8692a000-0000-4000-8000-"+str(ns)+"0000000090"
+        configured={74:bound.upper(),75:p+"-comp-\u00e9",76:bound+" "}.get(ns,bound)
+        return p,bound,configured
+
+    def observe(self, configured, rows):
+        from app.infrastructure.sql.project_communication_repository import SqlProjectCommunicationRepository
+        from app.infrastructure.sql.models import Competency, Resource, ResourceCompetency
+        from sqlalchemy import select, true
+        from dataclasses import asdict
+        from unittest.mock import Mock
+        repository=object.__new__(SqlProjectCommunicationRepository)
+        repository._superintendent_competency_id=configured
+        repository._session=Mock()
+        repository._session.execute.return_value.all.return_value=rows
+        result=repository.read_superintendent_population()
+        calls=repository._session.execute.call_count
+        if calls:
+            self.assertEqual(calls,1)
+            stmt=repository._session.execute.call_args.args[0]
+            self.assertEqual([(c.table.name,c.name) for c in stmt.selected_columns],
+                [("competencies","id"),("competencies","active"),("resources","id"),("resources","name"),("resources","email")])
+            fixed=(select(Competency.id,Competency.active,Resource.id,Resource.name,Resource.email)
+                .select_from(Competency)
+                .outerjoin(ResourceCompetency,ResourceCompetency.competency_id==Competency.id)
+                .outerjoin(Resource,(Resource.id==ResourceCompetency.resource_id) &
+                    (Resource.active==true()) & (Resource.erp_active==true()))
+                .where(Competency.id==configured))
+            self.assertEqual(str(stmt.compile()),str(fixed.compile()))
+            self.assertEqual(list(stmt.compile().params.values()),[configured])
+            repository._session.execute.return_value.all.assert_called_once_with()
+        return dict(competency_id=result.competency_id,complete=result.complete,diagnostic=result.diagnostic,
+                    employees=[asdict(x) for x in result.employees]),calls
+
+    def test_v2b2b3b_binding_matrix_and_actual_reader(self):
+        for ns,suffix,_,_ in self.MATRIX:
+            with self.subTest(case=suffix):
+                o=self.records["B07-"+suffix]["observations"]
+                d,e=o["inputs"],o["expectation"]
+                p,bound,configured=self.expected_binding(ns)
+                u=lambda slot:self.uid(ns,slot)
+                offsets=(0,10,20,30,40,50) if ns==77 else (0,10,20,30)
+                resources=[dict(id=u(off+1),active=off!=10,erp_active=off!=20,name=p+"-%02d-A"%off,
+                    email=None if off==40 else p+"-%02d-A"%off+chr(64)+"example.invalid") for off in offsets]
+                slots=(1,11,21,41) if ns==77 else (1,11,21)
+                memberships=[dict(competency_id=bound,resource_id=u(i)) for i in slots]
+                if ns==77:
+                    memberships.append(dict(competency_id="8692a000-0000-4000-8000-770000000091",resource_id=u(31)))
+                    self.assertEqual(d["unrelated_competency"],dict(id=memberships[-1]["competency_id"],active=True))
+                self.assertEqual(d["scope"],"INDEPENDENT_POP_COMPARISON")
+                self.assertEqual(d["bound_competency"],dict(id=bound,active=True))
+                self.assertEqual(d["configured_binding"],configured)
+                self.assertEqual(d["resources"],resources)
+                self.assertEqual(d["memberships"],memberships)
+                self.assertEqual(d["selected_columns"],["Competency.id","Competency.active","Resource.id","Resource.name","Resource.email"])
+                self.assertFalse(d["raw_membership_keys_projected"])
+                self.assertFalse(d["comparison_behavior_verified"])
+                row=[bound,True,u(1),resources[0]["name"],resources[0]["email"]]
+                empty=[bound,True,None,None,None]
+                first=dict(resource_id=u(1),display_name=resources[0]["name"],email=resources[0]["email"])
+                employees=[first]
+                rows=[row,empty,empty]
+                if ns==77:
+                    employees.append(dict(resource_id=u(41),display_name=p+"-40-A",email=None))
+                    rows=[[bound,True,u(41),p+"-40-A",None],empty,row,empty]
+                self.assertEqual(d["hypothetical_returned_rows"],[] if ns==76 else rows)
+                fixed=dict(competency_id=configured,complete=ns in (77,78),
+                    diagnostic=None if ns in (77,78) else "SUPERINTENDENT_BINDING_INVALID",
+                    employees=employees if ns in (77,78) else [])
+                self.assertEqual({k:e[k] for k in fixed},fixed)
+                self.assertEqual(self.observe(configured,d["hypothetical_returned_rows"]),(fixed,0 if ns==76 else 1))
+                self.assertEqual(self.observe(bound,rows),(dict(competency_id=bound,complete=True,diagnostic=None,employees=employees),1))
+                self.assertEqual(e["exact_binding_control"],dict(configured=bound,complete=True,eligible_resource_ids=[x["resource_id"] for x in employees]))
+                self.assertEqual(e["independent_identity_roots"],[dict(kind="RESOURCE",id=u(off+1)) for off in offsets])
+                self.assertTrue(e["noneligible_not_globally_excluded_from_identity"])
+                self.assertFalse(e["actual_sql_predicate_executed"])
+                self.assertFalse(e["physical_comparison_claimed"])
+                self.assertFalse(e["delivery_authority_inferred"])
+                self.assertEqual(e["query_executed"],ns!=76)
+                compare=configured if ns<=76 else bound.upper()
+                other=[compare,True,u(1),first["display_name"],first["email"]]
+                # Fixed independent input/result table; not derived by calling the compiler or reader.
+                controls=[
+                    ("MISSING",None,[row],None,"MISSING",[],0),
+                    ("BLANK","  ",[row],None,"MISSING",[],0),
+                    ("PADDED_CONFIG",bound+" ",[row],bound+" ","INVALID",[],0),
+                    ("OVERLENGTH","x"*37,[row],"x"*37,"INVALID",[],0),
+                    ("NO_ROWS",bound,[],bound,"INVALID",[],1),
+                    ("EXACT_ACTIVE",bound,[row],bound,None,[first],1),
+                    ("VALID_EMPTY",bound,[empty],bound,None,[],1),
+                    ("INACTIVE",bound,[[bound,False,None,None,None]],bound,"INACTIVE",[],1),
+                    ("INEXACT_RETURN",bound,[other],bound,"INVALID",[],1),
+                    ("MIXED_EXACT_FIRST",bound,[row,other],bound,"INVALID",[],1),
+                    ("MIXED_VARIANT_FIRST",bound,[other,row],bound,"INVALID",[],1),
+                    ("VARIANT_CONFIG",compare,[row],compare,"INVALID",[],0 if ns==76 else 1),
+                    ("EXACT_VARIANT_RETURN",compare,[other],compare,"INVALID" if ns==76 else None,
+                     [] if ns==76 else [first],0 if ns==76 else 1)]
+                if ns==77:
+                    raw=dict(resource_id=u(1),display_name=" "+p+"-00-A ",email=" "+first["email"]+" ")
+                    controls.extend([
+                        ("MEMBERSHIP_ORDER",bound,rows,bound,None,employees,1),
+                        ("RAW_SELECTED_VALUES",bound,[[bound,True,u(1),raw["display_name"],raw["email"]]],bound,None,[raw],1)])
+                    self.assertEqual(e["membership_control"],dict(eligible=[u(1),u(41)],local_inactive=[u(11)],
+                        erp_inactive=[u(21)],unrelated=[u(31)],absent=[u(51)],
+                        raw_padded_selected_values_hypothetical=True,delivery_authority_inferred=False))
+                self.assertEqual(d["binding_controls"],[dict(control=k,configured=c,returned_rows=r) for k,c,r,*_ in controls])
+                expected=[]
+                for key,c,returned,observed,diagnostic,people,calls in controls:
+                    fixed=dict(competency_id=observed,complete=diagnostic is None,
+                        diagnostic="SUPERINTENDENT_BINDING_"+diagnostic if diagnostic else None,employees=people)
+                    expected.append(dict(control=key,query_calls=calls,**fixed))
+                    self.assertEqual(self.observe(c,returned),(fixed,calls))
+                self.assertEqual(e["binding_controls"],expected)
+
+    def test_v2b2b3b_conditional_join_is_not_raw_fk_authority(self):
+        o=self.records["B07-POP-JOIN-COMPARISON"]["observations"]
+        d,e=o["inputs"],o["expectation"]
+        ns=78
+        p,bound,_=self.expected_binding(ns)
+        r=self.uid(ns,1)
+        name=p+"-00-A"
+        mail=name+chr(64)+"example.invalid"
+        self.assertEqual(d["hypothetical_join_control_note"],"CONDITIONAL_ON_SQL_RETURNING_EXACT_COMPETENCY_AND_ELIGIBLE_RESOURCE")
+        self.assertTrue(e["conditional_join_result_only"])
+        self.assertFalse(e["raw_fk_exact_recheck_available"])
+        self.assertFalse(e["physical_membership_authority_established"])
+        self.assertEqual(len(d["hypothetical_join_controls"]),6)
+        self.assertEqual(len(e["conditional_join_controls"]),6)
+        index=0
+        for col in ("competency_id","resource_id"):
+            for mode,raw_fk in (("CASE",p+"-join-E"),("ACCENT",p+"-join-\u00e9"),("TRAILING_SPACE",p+"-join-e ")):
+                key=p+"-join-e"
+                comp=key if col=="competency_id" else bound
+                rid=key if col=="resource_id" else r
+                selected=[comp,True,rid,name,mail]
+                self.assertEqual(d["hypothetical_join_controls"][index],dict(column=col,comparison=mode,
+                    parent_key=key,raw_fk=raw_fk,selected_row=selected,configured_binding=comp,
+                    physical_fk_acceptance_claimed=False))
+                expected=dict(competency_id=comp,complete=True,diagnostic=None,
+                              employees=[dict(resource_id=rid,display_name=name,email=mail)])
+                self.assertEqual(e["conditional_join_controls"][index],dict(expected,column=col,comparison=mode))
+                self.assertEqual(self.observe(comp,[selected]),(expected,1))
+                index+=1
+        self.assertIsNone(self.records["B07-POP-JOIN-COMPARISON"]["managed_slice"])
+
+    def test_v2b2b3b_managed_population_images_and_dependencies(self):
+        for ns,suffix,_,_ in self.MATRIX:
+            record=self.records["B07-"+suffix]
+            self.assertIsNone(record["fixture"])
+            path=record["managed_slice"]
+            if ns in (75,78):
+                self.assertIsNone(path)
+                if ns==75:
+                    for key in self.expected_binding(ns)[1:]:
+                        with self.assertRaisesRegex(s.SafetyError,"INVALID_UUID"):
+                            s.row_key(dict(model="Competency",key=dict(id=key)))
+                else:
+                    for control in record["observations"]["inputs"]["hypothetical_join_controls"]:
+                        model="Competency" if control["column"]=="competency_id" else "Resource"
+                        for key in (control["parent_key"],control["raw_fk"]):
+                            with self.assertRaisesRegex(s.SafetyError,"INVALID_UUID"):
+                                s.row_key(dict(model=model,key=dict(id=key)))
+                continue
+            p,bound,_=self.expected_binding(ns)
+            u=lambda slot:self.uid(ns,slot)
+            stamp=dict(created_at="2030-01-01T00:00:00Z",updated_at="2030-01-01T00:00:00Z")
+            offsets=(0,10,20,30,40,50) if ns==77 else (0,10,20,30)
+            other="8692a000-0000-4000-8000-770000000091"
+            roots=[("Competency",dict(id=bound,name=p+"-bound",description=None,active=True,sort_order=0,
+                resource_class_code=None,resource_class_version=1,**stamp),[])]
+            if ns==77:
+                roots.append(("Competency",dict(id=other,name=p+"-other",description=None,active=True,sort_order=0,
+                    resource_class_code=None,resource_class_version=1,**stamp),[]))
+            for off in offsets:
+                label=p+"-%02d-A"%off
+                roots.append(("Resource",dict(id=u(off+1),external_id=label,name=label,
+                    email=None if off==40 else label+chr(64)+"example.invalid",residence_city=None,
+                    coordinator_contact_id=None,resource_class=None,competencies=None,note=None,
+                    active=off!=10,erp_status=None,erp_active=off!=20,erp_department_description=None,
+                    erp_department_code=None,erp_employee_class=None,erp_supervisor_external_id=None,
+                    erp_phone=None,erp_branch_code=None,erp_contact_id=None,sort_order=0,**stamp),[]))
+            pairs=[(u(i),bound) for i in ((1,11,21,41) if ns==77 else (1,11,21))]
+            if ns==77:
+                pairs.append((u(31),other))
+            dependents=[("ResourceCompetency",dict(resource_id=r,competency_id=c),
+                [dict(column="resource_id",target_column="id",kind="PHYSICAL",identity=dict(model="Resource",key=dict(id=r))),
+                 dict(column="competency_id",target_column="id",kind="PHYSICAL",identity=dict(model="Competency",key=dict(id=c)))])
+                for r,c in pairs]
+            def image(entry):
+                model,v,refs=entry
+                key={k:v[k] for k in ("resource_id","competency_id")} if model=="ResourceCompetency" else dict(id=v["id"])
+                alt=[dict(name=v["name"])] if model=="Competency" else [dict(external_id=v["external_id"])] if model=="Resource" else []
+                return dict(identity=dict(model=model,key=key),values=v,alternate_keys=alt,collision_keys=[],
+                    references=refs,expected_row_digest=self.digest(dict(schema_version=3,model=model,values=v)))
+            root_images=[image(entry) for entry in roots]
+            all_images=root_images+[image(entry) for entry in dependents]
+            stages=("BASELINE","SETUP","SETUP","READ","CLEANUP","CLEANUP")
+            expected=([],root_images,all_images,all_images,root_images,[])
+            self.assertEqual(len(path["states"]),6)
+            for ordinal,(state,stage,rows) in enumerate(zip(path["states"],stages,expected)):
+                rows=sorted(rows,key=lambda row:self.digest(row["identity"]))
+                fixed=dict(identity=dict(case_id=record["case_id"],stage=stage,ordinal=ordinal),rows=rows,resource_multiplicity=[])
+                self.assertEqual(state,dict(fixed,state_digest=self.digest(fixed)))
+                if rows:
+                    graph,ordered,_=s.reconcile_managed_graph(state["rows"])
+                    self.assertEqual(len(graph),len(rows))
+                    self.assertEqual(len(ordered),len(rows))
+                    for row in rows:
+                        model=row["identity"]["model"]
+                        self.assertEqual(set(row["values"]),set(s.ROW_COLUMNS[model]))
+                        for ref in row["references"]:
+                            self.assertLess(ordered.index(s.row_key(ref["identity"])),ordered.index(s.row_key(row["identity"])))
+            self.assertEqual([x["operation"] for x in path["transitions"]],
+                             ["ADD_ROOTS","ADD_DEPENDENTS","READ_CONTROLLED_SLICE","REMOVE_DEPENDENTS","REMOVE_ROOTS"])
+            for i,edge in enumerate(path["transitions"]):
+                self.assertIsNone(edge["writer"])
+                self.assertEqual((edge["before_digest"],edge["after_digest"]),
+                    (path["states"][i]["state_digest"],path["states"][i+1]["state_digest"]))
+                changed=root_images if i in (0,4) else all_images[len(root_images):] if i in (1,3) else []
+                self.assertEqual(len(edge["changes"]),len(changed))
+                by_id={self.digest(r["identity"]):r for r in changed}
+                for change in edge["changes"]:
+                    row=by_id.pop(self.digest(change["identity"]))
+                    add=i<2
+                    kind=("ADD_" if add else "REMOVE_")+("MEMBERSHIP" if row["identity"]["model"]=="ResourceCompetency" else "ROW")
+                    self.assertEqual(change,dict(identity=row["identity"],kind=kind,
+                        fields={k:dict(before=None if add else v,after=v if add else None) for k,v in row["values"].items()},
+                        before_digest=None if add else row["expected_row_digest"],after_digest=row["expected_row_digest"] if add else None))
+                self.assertEqual(by_id,{})
+            self.assertEqual(path["reads"],[dict(state_digest=path["states"][3]["state_digest"],ordinal=3,
+                inputs=dict(scope="CONTROLLED_SCHEMA_SLICE",scenario="B07"),
+                expected_obligations=dict(physical_execution=False,actual_comparison=False))])
+            # Binding variants do not acquire a managed noncanonical UUID.
+            if ns in (74,76):
+                with self.assertRaisesRegex(s.SafetyError,"INVALID_UUID"):
+                    s.row_key(dict(model="Competency",key=dict(id=self.expected_binding(ns)[2])))
+
+    def test_v2b2b3b_immutable_population_source_and_execution_references(self):
+        import hashlib
+        root=Path(s.__file__).resolve().parents[1]
+        def blob(data):
+            return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+        sources=dict(population_reader=["app/infrastructure/sql/project_communication_repository.py",
+                "0f948d4612647eccc8722efbe52c1aa292507b94"],
+            population_domain=["app/domain/superintendent_population.py","dbc6b6972ab76cf441287eb8d878030518d6c91a"],
+            population_fragment="f2febe3b9bccf4e065483942861c5a6faef059f5")
+        for path,sha in (sources["population_reader"],sources["population_domain"]):
+            self.assertEqual(blob((root/path).read_bytes()),sha)
+        reader=(root/sources["population_reader"][0]).read_bytes()
+        start=reader.index(b"    def read_superintendent_population(")
+        # Verify exact retained fragment (includes the return line's newline).
+        end=reader.index(b"        return SuperintendentPopulation(configured, employees=employees)\n",start)
+        end+=len(b"        return SuperintendentPopulation(configured, employees=employees)\n")
+        self.assertEqual(blob(reader[start:end]),sources["population_fragment"])
+        history=(root/"tests/test_superintendent_population.py").read_bytes()
+        self.assertEqual(blob(history),"0656c249c4308c98bf90222d2debabc347518263")
+        self.assertIn(b"class SuperintendentPopulationTests(",history)
+        methods=(("test_binding_diagnostics_and_valid_empty","SQLITE_BINDING_DIAGNOSTICS_AND_VALID_EMPTY"),
+                 ("test_canonical_membership_and_independent_active_flags","SQLITE_EXACT_MEMBERSHIP_AND_INDEPENDENT_ACTIVITY"))
+        for method,_ in methods:
+            self.assertIn(("def "+method+"(").encode(),history)
+        runs=(("1b1803fa90a9d2c0603cb7335bb77c289207994c",3304,46659839070,142686195387),
+              ("1f1d64c4e0a30e89da50559cbbc3604bd5f42705",3305,46698514802,142825262937))
+        for ns,suffix,_,_ in self.MATRIX:
+            o=self.records["B07-"+suffix]["observations"]
+            self.assertEqual(o["source_references"],sources)
+            selected=(0,1) if ns==77 else (1,) if ns==78 else (0,)
+            fixed=[dict(file="tests/test_superintendent_population.py",source_blob="0656c249c4308c98bf90222d2debabc347518263",
+                test_class="SuperintendentPopulationTests",test_method=methods[i][0],scope=methods[i][1],
+                correspondence="ANALOGOUS_BEHAVIOR_ONLY",exact_case_executed=False,
+                execution=dict(source_head=head,workflow_number=number,run_id=run,job_id=job,
+                    attempt=1,outcome="PASS",environment="SQLITE"))
+                for i in selected for head,number,run,job in runs]
+            self.assertEqual(o["evidence_references"],fixed)
+
+    def test_v2b2b3b_coherent_mutations_and_forged_authority(self):
+        for key in self.keys:
+            original=self.records[key]
+            for change in (dict(tier="T0"),dict(disposition="READY"),dict(physical_status="PASS"),
+                           dict(evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC"),dict(grant=True),
+                           dict(blocked_by=[]),dict(fixture=original["managed_slice"] or {})):
+                with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+                    s.validate_b07_population_case(dict(original,**change))
+            for field in ("input_digest","expectation_digest"):
+                wrong=copy.deepcopy(original);wrong["observations"][field]="0"*64
+                with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+                    s.validate_b07_population_case(wrong)
+            wrong=copy.deepcopy(original);o=wrong["observations"]
+            o["evidence_references"][0]["exact_case_executed"]=True
+            with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+                s.validate_b07_population_case(wrong)
+        # Coherent replacement of a configured/returned comparison spelling,
+        # preserving outcome logic and both digests rather than corrupting a hash.
+        for ns,key in zip((74,75,76),self.keys[:3]):
+            wrong=copy.deepcopy(self.records[key]);o=wrong["observations"]
+            old=o["inputs"]["configured_binding"]
+            replacement={74:old.replace("8692A","8692B"),75:"Q869-B75-comp-\u00e8",76:old+" "}[ns]
+            self.assertNotIn(replacement,(old,o["inputs"]["bound_competency"]["id"]))
+            for field in ("inputs","expectation"):
+                serialized=json.dumps(o[field],ensure_ascii=False).replace(old,replacement)
+                if ns==74:
+                    serialized=serialized.replace("8692a000-0000-4000-8000-740000000090","8692b000-0000-4000-8000-740000000090")
+                o[field]=json.loads(serialized)
+            o["input_digest"]=self.digest(o["inputs"]);o["expectation_digest"]=self.digest(o["expectation"])
+            with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+                s.validate_b07_population_case(wrong)
+        for key,change in ((self.keys[3],lambda e:e.update(delivery_authority_inferred=True)),
+                (self.keys[4],lambda e:e.update(raw_fk_exact_recheck_available=True)),
+                (self.keys[4],lambda e:e.update(physical_membership_authority_established=True)),
+                (self.keys[0],lambda e:e["binding_controls"][6].update(complete=False,diagnostic="SUPERINTENDENT_BINDING_INVALID"))):
+            wrong=copy.deepcopy(self.records[key]);o=wrong["observations"]
+            change(o["expectation"]);o["expectation_digest"]=self.digest(o["expectation"])
+            with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+                s.validate_b07_population_case(wrong)
+        wrong=copy.deepcopy(self.records[self.keys[3]]);o=wrong["observations"]
+        d,e=o["inputs"]["binding_controls"][-1],o["expectation"]["binding_controls"][-1]
+        self.assertEqual((d["control"],e["control"]),("RAW_SELECTED_VALUES","RAW_SELECTED_VALUES"))
+        d["returned_rows"][0][3]=" Q869-B77-alternative "
+        e["employees"][0]["display_name"]=" Q869-B77-alternative "
+        o["input_digest"]=self.digest(o["inputs"]);o["expectation_digest"]=self.digest(o["expectation"])
+        with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+            s.validate_b07_population_case(wrong)
+        wrong=copy.deepcopy(self.records[self.keys[4]]);o=wrong["observations"]
+        o["inputs"]["hypothetical_join_controls"][0]["raw_fk"]="Q869-B78-join-e "
+        o["input_digest"]=self.digest(o["inputs"])
+        with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_MISMATCH"):
+            s.validate_b07_population_case(wrong)
+
+    def test_v2b2b3b_preserve_all_76_accepted_records_exact_starting_source(self):
+        import hashlib
+        source=Path(s.__file__).read_bytes()
+        marker=b"\n\n# C1b.2a-V2b.2b.3: independent B07 population comparison specifications."
+        parent,found,_=source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob "+str(len(parent)).encode()+b"\0"+parent).hexdigest(),
+                         "e2dfb20906fe2deeb58faa52ab3bf844e5ef6535")
+        namespace={"__name__":"q869_v2b2b3_parent","__file__":s.__file__}
+        exec(compile(parent,"q869_v2b2b3_parent","exec"),namespace)
+        c08=("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK")
+        identity=[key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row]
+        mpb=[f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes]
+        b05=["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED]
+        positive=["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES]
+        faults=["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX]
+        final=list(B02FinalScenarioCompilerTests.CASES)
+        b07=["B07-"+row[1] for row in B07ComparisonScenarioTests.MATRIX]
+        self.assertEqual(tuple(map(len,(c08,identity,mpb,b05,positive,faults,final,b07))),(7,16,16,17,7,8,2,3))
+        self.assertEqual(namespace["b07_case_specification"](),s.b07_case_specification())
+        for name,keys,args in (("compile_c08_scenario_case",c08,("2030-01-07",)),
+            ("compile_b06_b11_scenario_case",identity,()),("compile_b01_b03_b04_scenario_case",mpb,()),
+            ("compile_b05_scenario_case",b05,()),("compile_b02_positive_case",positive,()),
+            ("compile_b02_fault_case",faults,()),("compile_b02_final_case",final,()),("compile_b07_case",b07,())):
+            for key in keys:
+                with self.subTest(case=key):
+                    self.assertEqual(s.canonical(namespace[name](key,*args)),s.canonical(getattr(s,name)(key,*args)))
+
+    def test_v2b2b3b_combined_b07_inventory_preservation(self):
+        identity=s.b07_case_specification()
+        population=s.b07_population_case_specification()
+        expected=["B07-ID-CASE","B07-ID-ACCENT","B07-ID-TRAILING-SPACE"]+self.keys
+        self.assertEqual([r["case_id"] for r in identity+population],expected)
+        self.assertEqual([r["namespace"] for r in identity+population],list(range(71,79)))
+        self.assertEqual(len(set(expected)),8)
+        accepted=[s.compile_b07_case(r["case_id"]) for r in identity]
+        self.assertEqual([r["case_id"] for r in s.validate_b07_cases(accepted)],expected[:3])
+        self.assertEqual([r["case_id"] for r in s.validate_b07_population_cases(list(self.records.values()))],expected[3:])
+        with self.assertRaisesRegex(s.SafetyError,"B07_POP_CASE_INVENTORY"):
+            s.validate_b07_population_cases(accepted+list(self.records.values()))
+        with self.assertRaisesRegex(s.SafetyError,"B07_CASE_INVENTORY"):
+            s.validate_b07_cases(accepted+list(self.records.values()))
+
+
 if __name__ == "__main__":
     unittest.main()
