@@ -4178,3 +4178,232 @@ def validate_b02_fault_cases(candidates):
         seen[key] = candidate
     require(set(seen) == set(keys), "B02_FAULT_CASE_INVENTORY")
     return [validate_b02_fault_case(seen[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.2c: final bounded B02 specification controls.
+_B02_FINAL = (("B02-EXACT-RESOURCE-COLLATION", 69),
+              ("B02-CONTRIBUTION-PRESERVATION", 70))
+
+
+def b02_final_case_specification():
+    return [dict(case_id=key, scenario="B02", namespace=ns, sequence=["S", "R"],
+        obligation_source="RUNBOOK_B02", evidence_class="PROFILE_GATED",
+        tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+        reason="B02_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+        blocked_by=list(_B02_BASE_BLOCKERS + _B02_RELATIONSHIP_BLOCKERS) +
+        (["RESOURCE_ID_COMPARISON_PHYSICAL_UNVERIFIED", "RESOURCE_EMAIL_SHAPE_PROFILE_GATED"]
+         if ns == 69 else ["APP_USER_EMAIL_SHAPE_PROFILE_GATED", "RESOURCE_EMAIL_SHAPE_PROFILE_GATED"]))
+        for key, ns in _B02_FINAL]
+
+
+def _b02_final_evidence(ns):
+    acquisition = ("tests/test_sql_communication_canonical_acquisition.py",
+                   "0d70a00979a0dae720bbf4af97b845a07f8538cf", "SqlCanonicalCommunicationAcquisitionTests")
+    authority = ("tests/test_communication_recipient_source_authority.py",
+                 "5462a03a841ee33c4110234a371e7aa3579d10c9", "RecipientSourceAuthorityTests")
+    provenance = ("tests/test_communication_recipient_provenance.py",
+                  "629229f840946e3c64dbaaa4b7ca96bf69f6075a", "RecipientPolicyContextTests")
+    def reference(source, method, scope, old_job, new_job, environment):
+        return dict(file=source[0], source_blob=source[1], test_class=source[2], test_method=method,
+            scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+            execution_references=[
+                dict(source_head="0d5e86c512ec49882ee3241511048dc67cc6ae2c", workflow_number=3299,
+                     run_id=46490818079, job_id=old_job, attempt=1, outcome="PASS", environment=environment),
+                dict(source_head="68a1b07b5067fe534e9766a5803bd8fead130a50", workflow_number=3303,
+                     run_id=46566003772, job_id=new_job, attempt=1, outcome="PASS", environment=environment)])
+    if ns == 69:
+        return [reference(acquisition, "test_collation_variant_resource_not_added_to_exact_assigned_authority",
+            "SQLITE_NOCASE_EXACT_ASSIGNED_RAW_ADDRESS_AND_VARIANT_ABSENT_FROM_RESOURCE_FACTS",
+            142102677455, 142365048236, "SQLITE_ACQUISITION")]
+    return [
+        reference(acquisition, "test_complete_multi_project_raw_authority_and_frozen_round_trip",
+            "DIRECT_REQUESTER_ASSIGNED_RAW_ADDRESS_SOURCE_AND_PROJECTION_ROUND_TRIP_NOT_ALL_CONTRIBUTIONS",
+            142102677455, 142365048236, "SQLITE_ACQUISITION"),
+        reference(authority, "test_combined_valid_assignment_retains_every_role",
+            "REQUESTER_AND_VALID_ASSIGNED_ROLES_RETAINED_AMONG_OTHER_LINKED_ROLES",
+            142102677431, 142365048259, "PURE_PYTHON_DOMAIN"),
+        reference(authority, "test_combined_roles_nomination_and_address_deduplication",
+            "REQUESTER_RETAINED_NULL_ASSIGNED_UNUSABLE_ROLE_EVIDENCE_AND_CONTEXT_ROUND_TRIP",
+            142102677431, 142365048259, "PURE_PYTHON_DOMAIN"),
+        reference(provenance, "test_effective_authority_roles_and_distinct_shared_address",
+            "SHARED_ADDRESS_DISTINCT_CANONICAL_IDENTITIES_AND_SERIALIZED_CONTRIBUTIONS_NOT_EXACT_DIRECT_PAIR",
+            142102677455, 142365048236, "PURE_PYTHON_DOMAIN"),
+    ]
+
+
+def compile_b02_final_case(case_id):
+    """Two standalone oracles, not physical fixtures or an integrated outcome evaluator."""
+    require(type(case_id) is str, "B02_FINAL_CASE_IDENTITY")
+    spec = next((row for row in b02_final_case_specification() if row["case_id"] == case_id), None)
+    require(spec is not None, "B02_FINAL_CASE_IDENTITY")
+    ns = spec["namespace"]
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    label = lambda slot: f"Q869-B{ns:02d}-label-{slot:02d}"
+    address = lambda name: f"Q869-B{ns:02d}-{name}" + chr(64) + "example.invalid"
+    # The case variant belongs only to hypothetical query rows, not persisted rows.
+    exact = "86910000-0000-4000-8000-69ab00000001" if ns == 69 else uid(1)
+    variant = "86910000-0000-4000-8000-69AB00000001"
+    employee = None if ns == 69 else "Q869-B70-employee"
+    shared = address("shared")
+    user_raw = address("requester") if ns == 69 else " " + shared + " "
+    resource_raw = " " + address("assigned") + " "
+    user = dict(id=uid(4), employee_external_id=employee, business_contact_id=None,
+                display_name=label(4), email=user_raw, active=True)
+    resources = [dict(id=exact, external_id=employee, name=label(1), email=resource_raw,
+                      active=True, erp_active=True)]
+    if ns == 70:
+        resources.extend((dict(id=uid(2), external_id=None, name=label(2), email=shared.lower(),
+                               active=True, erp_active=True),
+                          dict(id=uid(3), external_id=None, name=label(3), email=None,
+                               active=True, erp_active=True)))
+    project = dict(id=uid(5), number=label(5), name=label(5))
+    request = dict(id=uid(6), project_id=uid(5), requester_user_id=uid(4),
+                   requester_name=label(6), proposed_resource_id=None)
+    origin = [(7, 8, exact)] if ns == 69 else [(7, 8, exact), (17, 18, uid(2)), (27, 28, uid(3))]
+    requirements = [dict(id=uid(q), project_id=uid(5), workforce_request_id=uid(6),
+                         assigned_resource_id=r, origin="REQUEST", description=label(q),
+                         start_date="2030-01-07", end_date="2030-01-07") for q, _, r in origin]
+    shifts = [dict(id=uid(sh), resource_requirement_id=uid(q), resource_id=r,
+                   work_date="2030-01-07", hours="1.00", allocation_type="Flexible") for q, sh, r in origin]
+    def participant(row, is_user):
+        return dict(user_id=row["id"] if is_user else None, contact_id=None,
+            display_name=row["display_name" if is_user else "name"], active=True,
+            email=None if row["email"] is None else row["email"].strip())
+    assignments = [dict(project_id=uid(5), workforce_request_id=uid(6), requirement_id=uid(q),
+        shift_id=uid(sh), resource_id=r, resource_name=row["name"],
+        requester=participant(user, True), resource_contact=participant(row, False))
+        for (q, sh, r), row in zip(origin, resources)]
+    facts = dict(users=[dict(user_id=uid(4), employee_external_id=employee, business_contact_id=None)],
+        resources=[dict(resource_id=row["id"], employee_external_id=row["external_id"]) for row in resources],
+        contacts=[])
+    inputs = dict(scope="B02_STANDALONE_SCALAR_SPECIFICATION", week_start="2030-01-07",
+        project_ids=[uid(5)], originating_scalar_rows=dict(projects=[project], workforce_requests=[request],
+        resource_requirements=requirements, shifts=shifts, app_users=[user], resources=resources),
+        originating_assignments=assignments, exact_identity_facts=facts,
+        manager_and_nomination_candidates=[], generator=None,
+        composition_scope=dict(competency_id=uid(90), population_complete=True, employees=[],
+            hypothetical_only=True, actual_population_authority=False))
+
+    # Fixed expected authority: never derive from permissive SQL results or composition.
+    def root(kind, key):
+        return dict(kind=kind, id=key)
+    def candidate(kind, key, name_slot, role, channel, raw, source, relationship, normalized, canonical_root):
+        primary = dict(identity=root(kind, key), display_name=label(name_slot), role=role,
+                       channel=channel, email=raw, address_source=source, active=True)
+        resolution = dict(address=normalized, failure="MISSING" if normalized is None else None)
+        observation = dict(source=source, record=root(kind, key), scope="CURRENT", raw_address=raw,
+                           resolution=resolution)
+        authority = dict(primary=primary, resource_fallback=None, observations=[observation])
+        evidence = dict(project_id=uid(5), role=role, identity=root(kind, key), relationship=relationship)
+        contribution = dict(identity=root(kind, key), display_name=label(name_slot), role=role,
+            requested_channel=channel, address_source=source, resolution=resolution, canonical_identity=canonical_root)
+        return authority, evidence, contribution
+    ur = root("USER", uid(4))
+    rr = root("RESOURCE", exact)
+    expected = [
+        candidate("USER", uid(4), 4, "REQUESTER", "TO", user_raw, "APP_USER_EMAIL",
+                  "PROJECT_REQUESTER", address("requester") if ns == 69 else shared, ur if ns == 69 else rr),
+        candidate("RESOURCE", exact, 1, "ASSIGNED", "CC", resource_raw, "RESOURCE_EMAIL",
+                  "PROJECT_ASSIGNMENT", address("assigned"), rr),
+    ]
+    expected_relationships = [dict(project_id=uid(5), workforce_request_id=uid(6),
+        requirement_id=uid(7), shift_id=uid(8), requester_user_id=uid(4), actual_resource_id=exact)]
+    if ns == 70:
+        expected.extend((
+            candidate("RESOURCE", uid(2), 2, "ASSIGNED", "CC", shared.lower(), "RESOURCE_EMAIL",
+                      "PROJECT_ASSIGNMENT", shared.lower(), root("RESOURCE", uid(2))),
+            candidate("RESOURCE", uid(3), 3, "ASSIGNED", "CC", None, "RESOURCE_EMAIL",
+                      "PROJECT_ASSIGNMENT", None, root("RESOURCE", uid(3))),
+        ))
+        expected_relationships.extend((
+            dict(project_id=uid(5), workforce_request_id=uid(6), requirement_id=uid(17),
+                 shift_id=uid(18), requester_user_id=uid(4), actual_resource_id=uid(2)),
+            dict(project_id=uid(5), workforce_request_id=uid(6), requirement_id=uid(27),
+                 shift_id=uid(28), requester_user_id=uid(4), actual_resource_id=uid(3)),
+        ))
+    expectation = dict(originating_relationships=expected_relationships,
+        message_inputs=dict(project_id=uid(5), candidates=[item[0] for item in expected],
+            role_evidence=[item[1] for item in expected],
+            nomination_source=dict(project_id=uid(5), source_kind="CANONICAL_PERSISTED", contact_ids=[])),
+        physical_execution_claimed=False, integrated_outcome_evaluated=False)
+    if ns == 69:
+        # Match column is the physical id, not email/name or employee key.
+        direct_exact = [exact, None, label(1), resource_raw, True, True]
+        direct_variant = [variant, None, label(11), address("variant"), True, True]
+        inputs["comparison_queries"] = [
+            dict(boundary="DIRECT_ASSIGNED_READ", columns=["id", "external_id", "name", "email", "active", "erp_active"],
+                 match_column="id", requested_ids=[exact], permissive_returned_rows=[direct_variant, direct_exact]),
+            dict(boundary="IDENTITY_ROOT_READ", columns=["id", "external_id"], match_column="id",
+                 requested_ids=[exact], permissive_returned_rows=[[variant, None], [exact, None]])]
+        inputs["comparison_shape"] = dict(kind="HYPOTHETICAL_PERMISSIVE_QUERY_RESULTS",
+            physical_coexistence_claimed=False, separate_stable_link_to_variant=False,
+            actual_sqlserver_collation_verified=False)
+        expectation.update(exact_filtered_rows=[
+            [ [exact, None, label(1), resource_raw, True, True] ], [[exact, None]]],
+            direct_assigned_ids=[exact], excluded_resource_ids=[variant],
+            identity_evidence=dict(resources=[dict(resource_id=exact, employee_external_id=None)],
+                contacts=[], users=[dict(user_id=uid(4), employee_external_id=None, business_contact_id=None)]),
+            exclusion_limited_to_no_independent_stable_link=True,
+            variant_only_cannot_supply_exact_root=True, composition_evaluated=False)
+    else:
+        # Identity merge keeps the requester envelope despite a different valid
+        # assigned mailbox. Address merge then adds an unlinked Resource's
+        # contribution; the null assigned address is retained as unusable.
+        contributions = [item[2] for item in expected]
+        effective = dict(channel="TO", address=shared, selected=contributions[0],
+                         contributions=contributions[:3])
+        message = dict(project_id=uid(5), recipients=[effective], mandatory=[],
+                       unusable_existing=[contributions[3]], mandatory_complete=True)
+        expectation.update(identity_equivalence=dict(
+            canonical_roots=[rr, rr, root("RESOURCE", uid(2)), root("RESOURCE", uid(3))],
+            requester_and_first_assigned_equivalent=True,
+            requester_and_shared_address_resource_equivalent=False, ambiguous=[]),
+            deduplication=dict(identity_suppressed_roots=[rr],
+                address_suppressed_roots=[root("RESOURCE", uid(2))],
+                unusable_roots=[root("RESOURCE", uid(3))]),
+            current_resolution=[message], messages=[message],
+            frozen_obligations=dict(request_provenance_version=5, request_provenance_complete=True,
+                raw_observations_retained=True, exact_role_evidence_retained=True,
+                canonical_contribution_identities_retained=True, unusable_evidence_retained=True,
+                reconstruct_from_frozen_inputs=True, full_payload_and_fingerprint_round_trip_required=True,
+                actual_full_projection_round_trip_claimed=False))
+    sources = dict(
+        acquisition=["app/infrastructure/sql/communication_canonical_acquisition.py", "69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1", ["_capture_assignment_inputs", "acquire_canonical_current_projection"]],
+        read=["app/infrastructure/sql/communication_recipient_identity.py", "96137af0cd0995976525cd80fe5f58f3bebf1771", ["_read_matches", "read_recipient_identity_evidence"]],
+        presentation=["app/infrastructure/sql/project_communication_repository.py", "0f948d4612647eccc8722efbe52c1aa292507b94", ["list_assignments", "_requester", "_resource_contact"]],
+        identity=["app/domain/communication_recipient_identity.py", "9c03de71053257cba9bb1d8f8b7c9398edfcdf39", ["build_recipient_identity_index_v1"]],
+        composition=["app/domain/communication_recipient_composition.py", "6259e09c7581e393e2fa3d12cfc6f8d9d1648447", ["compose_mandatory_recipients_v1"]],
+        resolution=["app/domain/superintendent_recipient_resolution.py", "89a60c5eae4d8966e29ee573222ae35fc3847942", ["resolve_address_v1"]],
+        authority=["app/domain/communication_recipient_authority.py", "371d24ebb5a920eb5e141c1dccd774e372dcc878", ["RecipientAddressObservation"]],
+        provenance=["app/domain/communication_recipient_provenance.py", "f5aabfef513e9f99bae85fc046d4bdce05750c06", ["RecipientAuthorityInput", "MessageRecipientInputs", "RecipientPolicyContext"]],
+        serialization=["app/domain/project_communication_messages.py", "99192aaedbe2069558f99ac1d400080220b404c9", ["serialize_project_projection", "deserialize_project_projection", "project_projection_fingerprint"]],
+        physical_model=["app/infrastructure/sql/models.py", "a0ec48d43d74cce84fa833df58d25e1f326d6dc3", ["Resource"]])
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=None,
+        gated_input=dict(inputs=inputs, input_digest=digest(inputs),
+            expectation=expectation, expectation_digest=digest(expectation),
+            unsupported_models=["WorkforceRequest", "ResourceRequirement", "Shift"],
+            unsupported_fields={"Resource.email": "UNSAFE_EMAIL"} if ns == 69 else
+                {"AppUser.email": "UNSAFE_EMAIL", "Resource.email": "UNSAFE_EMAIL"},
+            evidence_references=_b02_final_evidence(ns),
+            source_references={key: dict(file=value[0], source_blob=value[1], methods=value[2])
+                               for key, value in sources.items()}))))
+
+
+def validate_b02_final_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B02_FINAL_CASE_IDENTITY")
+    expected = compile_b02_final_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B02_FINAL_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b02_final_cases(candidates):
+    require(type(candidates) is list, "B02_FINAL_CASE_INVENTORY")
+    keys = [key for key, _ in _B02_FINAL]
+    seen = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B02_FINAL_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in seen, "B02_FINAL_CASE_INVENTORY")
+        seen[key] = candidate
+    require(set(seen) == set(keys), "B02_FINAL_CASE_INVENTORY")
+    return [validate_b02_final_case(seen[key]) for key in keys]

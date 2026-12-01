@@ -4478,5 +4478,372 @@ class B02FaultScenarioCompilerTests(unittest.TestCase):
                                      s.canonical(getattr(s, name)(key, *args)))
 
 
+class B02FinalScenarioCompilerTests(unittest.TestCase):
+    CASES = ("B02-EXACT-RESOURCE-COLLATION", "B02-CONTRIBUTION-PRESERVATION")
+    EXACT = "86910000-0000-4000-8000-69ab00000001"
+    VARIANT = "86910000-0000-4000-8000-69AB00000001"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = {key: s.compile_b02_final_case(key) for key in cls.CASES}
+
+    @staticmethod
+    def uid(ns, slot):
+        return "86910000-0000-4000-8000-" + str(ns) + str(slot).zfill(10)
+
+    @staticmethod
+    def label(ns, slot):
+        return "Q869-B%d-label-%02d" % (ns, slot)
+
+    @staticmethod
+    def email(ns, local):
+        return "Q869-B%d-%s" % (ns, local) + chr(64) + "example.invalid"
+
+    @staticmethod
+    def digest(value):
+        import hashlib
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
+
+    @staticmethod
+    def root(kind, key):
+        return {"kind": kind, "id": key}
+
+    def test_v2b2b2c_fixed_inventory_and_retained_blockers(self):
+        records = list(self.records.values())
+        self.assertEqual([r["case_id"] for r in s.b02_final_case_specification()], list(self.CASES))
+        self.assertEqual([r["case_id"] for r in s.validate_b02_final_cases(records[::-1])], list(self.CASES))
+        for ns, key in enumerate(self.CASES, 69):
+            row = self.records[key]
+            self.assertEqual((row["namespace"], row["scenario"], row["sequence"], row["obligation_source"],
+                row["evidence_class"], row["tier"], row["disposition"], row["physical_status"],
+                row["fixture"], row["managed_slice"]),
+                (ns, "B02", ["S", "R"], "RUNBOOK_B02", "PROFILE_GATED", None, "BLOCKED", "NOT_RUN", None, None))
+            self.assertEqual(row["reason"], "B02_CASE_TO_TIER_AUTHORITY_UNSPECIFIED")
+            extra = {"RESOURCE_ID_COMPARISON_PHYSICAL_UNVERIFIED"} if ns == 69 else {"APP_USER_EMAIL_SHAPE_PROFILE_GATED"}
+            self.assertEqual(set(row["blocked_by"]), {
+                "CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED", "PHYSICAL_EXECUTION",
+                "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED", "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED",
+                "EVIDENCE_DISPOSITION_REVIEW_REQUIRED", "WORKFORCE_REQUEST_PROFILE_GATED",
+                "RESOURCE_REQUIREMENT_PROFILE_GATED", "SHIFT_PROFILE_GATED",
+                "COMPLETE_ORIGINATING_PROJECTION_PROFILE_GATED", "RESOURCE_EMAIL_SHAPE_PROFILE_GATED"} | extra)
+            g = row["gated_input"]
+            self.assertEqual(g["unsupported_models"], ["WorkforceRequest", "ResourceRequirement", "Shift"])
+            self.assertEqual(g["unsupported_fields"], {"Resource.email": "UNSAFE_EMAIL"} if ns == 69 else
+                {"AppUser.email": "UNSAFE_EMAIL", "Resource.email": "UNSAFE_EMAIL"})
+            self.assertEqual(g["input_digest"], self.digest(g["inputs"]))
+            self.assertEqual(g["expectation_digest"], self.digest(g["expectation"]))
+            self.assertFalse(g["expectation"]["physical_execution_claimed"])
+            self.assertFalse(g["expectation"]["integrated_outcome_evaluated"])
+        self.assertEqual(len(s.REVIEWED_PROFILES), 13)
+        self.assertTrue({"WorkforceRequest", "ResourceRequirement", "Shift", "RequestLine"}.isdisjoint(s.REVIEWED_PROFILES))
+        for invalid in ([], records[:1], records + records[:1], records[:1]*2,
+                        records[:1] + [s.compile_b02_fault_case("B02-MISSING-SHIFT-ROW")],
+                        records[:1] + [dict(records[1], case_id="B07-UNAUTHORIZED")]):
+            with self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_INVENTORY"):
+                s.validate_b02_final_cases(invalid)
+        with self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_IDENTITY"):
+            s.compile_b02_final_case("B02-MISSING-SHIFT-ROW")
+
+    def test_v2b2b2c_independent_origin_source_and_actual_shift_authority(self):
+        for ns, key in enumerate(self.CASES, 69):
+            with self.subTest(case=key):
+                g = self.records[key]["gated_input"]
+                d = g["inputs"]
+                u = lambda slot: self.uid(ns, slot)
+                l = lambda slot: self.label(ns, slot)
+                exact = self.EXACT if ns == 69 else u(1)
+                emp = None if ns == 69 else "Q869-B70-employee"
+                shared = self.email(ns, "shared")
+                user_raw = self.email(ns, "requester") if ns == 69 else " " + shared + " "
+                raw = " " + self.email(ns, "assigned") + " "
+                user = dict(id=u(4), employee_external_id=emp, business_contact_id=None,
+                            display_name=l(4), email=user_raw, active=True)
+                resources = [dict(id=exact, external_id=emp, name=l(1), email=raw, active=True, erp_active=True)]
+                keys = [(7, 8, exact)]
+                if ns == 70:
+                    resources += [dict(id=u(2), external_id=None, name=l(2), email=shared.lower(),
+                                       active=True, erp_active=True),
+                                  dict(id=u(3), external_id=None, name=l(3), email=None, active=True, erp_active=True)]
+                    keys += [(17, 18, u(2)), (27, 28, u(3))]
+                self.assertEqual(d["scope"], "B02_STANDALONE_SCALAR_SPECIFICATION")
+                self.assertEqual(d["week_start"], "2030-01-07")
+                self.assertEqual(d["project_ids"], [u(5)])
+                self.assertEqual(d["originating_scalar_rows"], dict(
+                    projects=[dict(id=u(5), number=l(5), name=l(5))],
+                    workforce_requests=[dict(id=u(6), project_id=u(5), requester_user_id=u(4),
+                                             requester_name=l(6), proposed_resource_id=None)],
+                    resource_requirements=[dict(id=u(q), project_id=u(5), workforce_request_id=u(6),
+                        assigned_resource_id=r, origin="REQUEST", description=l(q),
+                        start_date="2030-01-07", end_date="2030-01-07") for q, sh, r in keys],
+                    shifts=[dict(id=u(sh), resource_requirement_id=u(q), resource_id=r,
+                        work_date="2030-01-07", hours="1.00", allocation_type="Flexible") for q, sh, r in keys],
+                    app_users=[user], resources=resources))
+                self.assertEqual(d["originating_assignments"], [
+                    dict(project_id=u(5), workforce_request_id=u(6), requirement_id=u(q), shift_id=u(sh),
+                        resource_id=r, resource_name=res["name"],
+                        requester=dict(user_id=u(4), contact_id=None, display_name=l(4), active=True,
+                                       email=user_raw.strip()),
+                        resource_contact=dict(user_id=None, contact_id=None, display_name=res["name"], active=True,
+                                              email=None if res["email"] is None else res["email"].strip()))
+                    for (q, sh, r), res in zip(keys, resources)])
+                self.assertEqual(d["exact_identity_facts"], dict(
+                    users=[dict(user_id=u(4), employee_external_id=emp, business_contact_id=None)],
+                    resources=[dict(resource_id=r["id"], employee_external_id=r["external_id"]) for r in resources],
+                    contacts=[]))
+                self.assertEqual(g["expectation"]["originating_relationships"], [
+                    dict(project_id=u(5), workforce_request_id=u(6), requirement_id=u(q), shift_id=u(sh),
+                         requester_user_id=u(4), actual_resource_id=r) for q, sh, r in keys])
+                self.assertEqual(d["manager_and_nomination_candidates"], [])
+                self.assertIsNone(d["generator"])
+                self.assertEqual(d["composition_scope"], dict(competency_id=u(90), population_complete=True,
+                    employees=[], hypothetical_only=True, actual_population_authority=False))
+                self.assertNotIn(self.VARIANT, [r["id"] for r in resources])
+
+    def test_v2b2b2c_exact_match_column_filter_not_permissive_comparison(self):
+        g = self.records[self.CASES[0]]["gated_input"]
+        d, e = g["inputs"], g["expectation"]
+        exact, variant = self.EXACT, self.VARIANT
+        raw = " " + self.email(69, "assigned") + " "
+        exact_row = [exact, None, self.label(69, 1), raw, True, True]
+        variant_row = [variant, None, self.label(69, 11), self.email(69, "variant"), True, True]
+        self.assertNotEqual(exact, variant)
+        self.assertEqual(exact.casefold(), variant.casefold())
+        queries = [
+            dict(boundary="DIRECT_ASSIGNED_READ", columns=["id", "external_id", "name", "email", "active", "erp_active"],
+                match_column="id", requested_ids=[exact], permissive_returned_rows=[variant_row, exact_row]),
+            dict(boundary="IDENTITY_ROOT_READ", columns=["id", "external_id"], match_column="id",
+                requested_ids=[exact], permissive_returned_rows=[[variant, None], [exact, None]])]
+        self.assertEqual(d["comparison_queries"], queries)
+        self.assertEqual(d["comparison_shape"], dict(kind="HYPOTHETICAL_PERMISSIVE_QUERY_RESULTS",
+            physical_coexistence_claimed=False, separate_stable_link_to_variant=False,
+            actual_sqlserver_collation_verified=False))
+        self.assertEqual(e["exact_filtered_rows"], [[exact_row], [[exact, None]]])
+        for query, expected in zip(queries, e["exact_filtered_rows"]):
+            column = query["columns"].index(query["match_column"])
+            exact_keys = set(query["requested_ids"])
+            returned = query["permissive_returned_rows"]
+            for rows in (returned, returned[::-1], returned[1:]):
+                self.assertEqual([r for r in rows if r[column] in exact_keys], expected)
+            self.assertEqual([r for r in returned[:1] if r[column] in exact_keys], [])
+            self.assertEqual(len([r for r in returned if r[column].casefold() == exact.casefold()]), 2)
+        self.assertEqual(e["direct_assigned_ids"], [exact])
+        self.assertEqual(e["excluded_resource_ids"], [variant])
+        self.assertEqual(e["identity_evidence"], dict(resources=[dict(resource_id=exact, employee_external_id=None)],
+            contacts=[], users=[dict(user_id=self.uid(69, 4), employee_external_id=None, business_contact_id=None)]))
+        self.assertTrue(e["exclusion_limited_to_no_independent_stable_link"])
+        self.assertTrue(e["variant_only_cannot_supply_exact_root"])
+        self.assertFalse(e["composition_evaluated"])
+
+    def test_v2b2b2c_independent_raw_roles_observations_and_transport_contributions(self):
+        for ns, key in enumerate(self.CASES, 69):
+            g = self.records[key]["gated_input"]
+            e = g["expectation"]
+            u = lambda slot: self.uid(ns, slot)
+            p = u(5)
+            shared = self.email(ns, "shared")
+            first = self.EXACT if ns == 69 else u(1)
+            ur, rr = self.root("USER", u(4)), self.root("RESOURCE", first)
+            rows = [
+                (ur, 4, "REQUESTER", "TO", "APP_USER_EMAIL", "PROJECT_REQUESTER",
+                 self.email(ns, "requester") if ns == 69 else " " + shared + " ",
+                 self.email(ns, "requester") if ns == 69 else shared, ur if ns == 69 else rr),
+                (rr, 1, "ASSIGNED", "CC", "RESOURCE_EMAIL", "PROJECT_ASSIGNMENT",
+                 " " + self.email(ns, "assigned") + " ", self.email(ns, "assigned"), rr)]
+            if ns == 70:
+                second, third = self.root("RESOURCE", u(2)), self.root("RESOURCE", u(3))
+                rows += [(second, 2, "ASSIGNED", "CC", "RESOURCE_EMAIL", "PROJECT_ASSIGNMENT",
+                          shared.lower(), shared.lower(), second),
+                         (third, 3, "ASSIGNED", "CC", "RESOURCE_EMAIL", "PROJECT_ASSIGNMENT", None, None, third)]
+            candidates, evidence, contributions = [], [], []
+            for identity, slot, role, channel, source, relationship, raw, resolved, canonical_root in rows:
+                name = self.label(ns, slot)
+                resolution = {"address": resolved, "failure": "MISSING" if resolved is None else None}
+                candidates.append(dict(primary=dict(identity=identity, display_name=name, role=role, channel=channel,
+                    email=raw, address_source=source, active=True), resource_fallback=None,
+                    observations=[dict(source=source, record=identity, scope="CURRENT",
+                                       raw_address=raw, resolution=resolution)]))
+                evidence.append(dict(project_id=p, identity=identity, role=role, relationship=relationship))
+                contributions.append(dict(identity=identity, display_name=name, role=role,
+                    requested_channel=channel, address_source=source, resolution=resolution,
+                    canonical_identity=canonical_root))
+            self.assertEqual(e["message_inputs"], dict(project_id=p, candidates=candidates,
+                role_evidence=evidence, nomination_source=dict(project_id=p, source_kind="CANONICAL_PERSISTED", contact_ids=[])))
+            if ns == 69:
+                continue
+            # Independent facts, not common email, authorize USER/first Resource equivalence.
+            facts = g["inputs"]["exact_identity_facts"]
+            user_key = facts["users"][0]["employee_external_id"]
+            self.assertEqual(user_key, facts["resources"][0]["employee_external_id"])
+            self.assertTrue(user_key)
+            self.assertIsNone(facts["resources"][1]["employee_external_id"])
+            self.assertEqual(e["identity_equivalence"], dict(canonical_roots=[rr, rr, second, third],
+                requester_and_first_assigned_equivalent=True,
+                requester_and_shared_address_resource_equivalent=False, ambiguous=[]))
+            self.assertNotEqual(contributions[0]["resolution"]["address"], contributions[1]["resolution"]["address"])
+            self.assertNotEqual(contributions[0]["canonical_identity"], contributions[2]["canonical_identity"])
+            self.assertEqual(contributions[0]["resolution"]["address"].casefold(),
+                             contributions[2]["resolution"]["address"].casefold())
+            self.assertEqual(e["deduplication"], dict(identity_suppressed_roots=[rr],
+                address_suppressed_roots=[second], unusable_roots=[third]))
+            expected_message = dict(project_id=p, recipients=[dict(channel="TO", address=shared,
+                selected=contributions[0], contributions=contributions[:3])], mandatory=[],
+                unusable_existing=[contributions[3]], mandatory_complete=True)
+            self.assertEqual(e["current_resolution"], [expected_message])
+            self.assertEqual(e["messages"], [expected_message])
+            self.assertEqual(e["frozen_obligations"], dict(request_provenance_version=5,
+                request_provenance_complete=True, raw_observations_retained=True, exact_role_evidence_retained=True,
+                canonical_contribution_identities_retained=True, unusable_evidence_retained=True,
+                reconstruct_from_frozen_inputs=True, full_payload_and_fingerprint_round_trip_required=True,
+                actual_full_projection_round_trip_claimed=False))
+
+    def test_v2b2b2c_evidence_source_identity_and_scope(self):
+        expected_sources = {
+            "acquisition": ("app/infrastructure/sql/communication_canonical_acquisition.py", "69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1", ["_capture_assignment_inputs", "acquire_canonical_current_projection"]),
+            "read": ("app/infrastructure/sql/communication_recipient_identity.py", "96137af0cd0995976525cd80fe5f58f3bebf1771", ["_read_matches", "read_recipient_identity_evidence"]),
+            "presentation": ("app/infrastructure/sql/project_communication_repository.py", "0f948d4612647eccc8722efbe52c1aa292507b94", ["list_assignments", "_requester", "_resource_contact"]),
+            "identity": ("app/domain/communication_recipient_identity.py", "9c03de71053257cba9bb1d8f8b7c9398edfcdf39", ["build_recipient_identity_index_v1"]),
+            "composition": ("app/domain/communication_recipient_composition.py", "6259e09c7581e393e2fa3d12cfc6f8d9d1648447", ["compose_mandatory_recipients_v1"]),
+            "resolution": ("app/domain/superintendent_recipient_resolution.py", "89a60c5eae4d8966e29ee573222ae35fc3847942", ["resolve_address_v1"]),
+            "authority": ("app/domain/communication_recipient_authority.py", "371d24ebb5a920eb5e141c1dccd774e372dcc878", ["RecipientAddressObservation"]),
+            "provenance": ("app/domain/communication_recipient_provenance.py", "f5aabfef513e9f99bae85fc046d4bdce05750c06", ["RecipientAuthorityInput", "MessageRecipientInputs", "RecipientPolicyContext"]),
+            "serialization": ("app/domain/project_communication_messages.py", "99192aaedbe2069558f99ac1d400080220b404c9", ["serialize_project_projection", "deserialize_project_projection", "project_projection_fingerprint"]),
+            "physical_model": ("app/infrastructure/sql/models.py", "a0ec48d43d74cce84fa833df58d25e1f326d6dc3", ["Resource"])}
+        ac = ("test_sql_communication_canonical_acquisition", "0d70a00979a0dae720bbf4af97b845a07f8538cf",
+              "SqlCanonicalCommunicationAcquisitionTests")
+        au = ("test_communication_recipient_source_authority", "5462a03a841ee33c4110234a371e7aa3579d10c9",
+              "RecipientSourceAuthorityTests")
+        pr = ("test_communication_recipient_provenance", "629229f840946e3c64dbaaa4b7ca96bf69f6075a",
+              "RecipientPolicyContextTests")
+        matrix = (
+            [(ac, "test_collation_variant_resource_not_added_to_exact_assigned_authority",
+              "SQLITE_NOCASE_EXACT_ASSIGNED_RAW_ADDRESS_AND_VARIANT_ABSENT_FROM_RESOURCE_FACTS",
+              142102677455, 142365048236, "SQLITE_ACQUISITION")],
+            [(ac, "test_complete_multi_project_raw_authority_and_frozen_round_trip",
+              "DIRECT_REQUESTER_ASSIGNED_RAW_ADDRESS_SOURCE_AND_PROJECTION_ROUND_TRIP_NOT_ALL_CONTRIBUTIONS",
+              142102677455, 142365048236, "SQLITE_ACQUISITION"),
+             (au, "test_combined_valid_assignment_retains_every_role",
+              "REQUESTER_AND_VALID_ASSIGNED_ROLES_RETAINED_AMONG_OTHER_LINKED_ROLES",
+              142102677431, 142365048259, "PURE_PYTHON_DOMAIN"),
+             (au, "test_combined_roles_nomination_and_address_deduplication",
+              "REQUESTER_RETAINED_NULL_ASSIGNED_UNUSABLE_ROLE_EVIDENCE_AND_CONTEXT_ROUND_TRIP",
+              142102677431, 142365048259, "PURE_PYTHON_DOMAIN"),
+             (pr, "test_effective_authority_roles_and_distinct_shared_address",
+              "SHARED_ADDRESS_DISTINCT_CANONICAL_IDENTITIES_AND_SERIALIZED_CONTRIBUTIONS_NOT_EXACT_DIRECT_PAIR",
+              142102677455, 142365048236, "PURE_PYTHON_DOMAIN")])
+        for key, items in zip(self.CASES, matrix):
+            g = self.records[key]["gated_input"]
+            self.assertEqual(g["source_references"], {k: dict(file=v[0], source_blob=v[1], methods=v[2])
+                                                     for k,v in expected_sources.items()})
+            expected = []
+            for (file, blob, cls), method, scope, old_job, new_job, env in items:
+                expected.append(dict(file="tests/" + file + ".py", source_blob=blob, test_class=cls,
+                    test_method=method, scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+                    execution_references=[
+                        dict(source_head="0d5e86c512ec49882ee3241511048dc67cc6ae2c", workflow_number=3299,
+                            run_id=46490818079, job_id=old_job, attempt=1, outcome="PASS", environment=env),
+                        dict(source_head="68a1b07b5067fe534e9766a5803bd8fead130a50", workflow_number=3303,
+                            run_id=46566003772, job_id=new_job, attempt=1, outcome="PASS", environment=env)]))
+            self.assertEqual(g["evidence_references"], expected)
+
+    def test_v2b2b2c_coherent_rehashed_alternatives_rejected(self):
+        # Change all instances of the hypothetical variant consistently; it
+        # remains a nonexact comparison-equivalent key, not an inconsistent record.
+        # Change every raw/normalized shared address spelling in both sides of
+        # the second oracle; identity and transport relations remain coherent.
+        for key, replacements in (
+                (self.CASES[0], [(self.VARIANT, "86910000-0000-4000-8000-69Ab00000001")]),
+                (self.CASES[1], [(self.email(70, "shared"), self.email(70, "alternate")),
+                                 (self.email(70, "shared").lower(), self.email(70, "alternate").lower())])):
+            wrong = copy.deepcopy(self.records[key])
+            g = wrong["gated_input"]
+            for field in ("inputs", "expectation"):
+                original = json.dumps(g[field])
+                changed = original
+                for old, new in replacements:
+                    changed = changed.replace(old, new)
+                self.assertNotEqual(original, changed)
+                g[field] = json.loads(changed)
+                g["input_digest" if field == "inputs" else "expectation_digest"] = self.digest(g[field])
+            with self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_MISMATCH"):
+                s.validate_b02_final_case(wrong)
+
+    def test_v2b2b2c_reject_forged_authority_and_contribution_loss(self):
+        for key in self.CASES:
+            original = self.records[key]
+            for changes in (dict(tier="T0"), dict(disposition="READY"), dict(physical_status="PASS"),
+                            dict(evidence_class="NON_MANAGED_BEHAVIORAL"), dict(fixture={}), dict(managed_slice={}),
+                            dict(blocked_by=[]), dict(grant=True)):
+                with self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_MISMATCH"):
+                    s.validate_b02_final_case(dict(original, **changes))
+            for field in ("input_digest", "expectation_digest"):
+                wrong = copy.deepcopy(original)
+                wrong["gated_input"][field] = "0"*64
+                with self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_MISMATCH"):
+                    s.validate_b02_final_case(wrong)
+            wrong = copy.deepcopy(original)
+            wrong["gated_input"]["evidence_references"][0]["exact_case_executed"] = True
+            with self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_MISMATCH"):
+                s.validate_b02_final_case(wrong)
+        for mutation in ("variant", "raw", "role", "contribution", "unusable", "channel", "canonical", "address"):
+            wrong = copy.deepcopy(self.records[self.CASES[0] if mutation == "variant" else self.CASES[1]])
+            g = wrong["gated_input"]
+            e = g["expectation"]
+            if mutation == "variant":
+                e["identity_evidence"]["resources"].append(dict(resource_id=self.VARIANT, employee_external_id=None))
+            elif mutation == "raw":
+                e["message_inputs"]["candidates"][0]["observations"][0]["raw_address"] = self.email(70, "forged")
+            elif mutation == "role":
+                e["message_inputs"]["role_evidence"].pop()
+            else:
+                for field in ("current_resolution", "messages"):
+                    m = e[field][0]
+                    r = m["recipients"][0]
+                    if mutation == "contribution":
+                        r["contributions"].pop(1)
+                    elif mutation == "unusable":
+                        m["unusable_existing"] = []
+                    elif mutation == "channel":
+                        r["channel"] = "CC"
+                    elif mutation == "canonical":
+                        r["contributions"][2]["canonical_identity"] = r["selected"]["canonical_identity"]
+                    else:
+                        r["address"] = self.email(70, "assigned")
+            g["expectation_digest"] = self.digest(e)
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(s.SafetyError, "B02_FINAL_CASE_MISMATCH"):
+                s.validate_b02_final_case(wrong)
+
+    def test_v2b2b2c_preserve_all_71_accepted_records_exact_starting_source(self):
+        import hashlib
+        source = Path(s.__file__).read_bytes()
+        marker = b"\n\n# C1b.2a-V2b.2b.2c: final bounded B02 specification controls."
+        parent, found, _ = source.partition(marker)
+        self.assertTrue(found)
+        self.assertEqual(hashlib.sha1(b"blob " + str(len(parent)).encode() + b"\0" + parent).hexdigest(),
+                         "bf5abf75356ee38d11dc995c18eaed4ddc0a0c1d")
+        namespace = {"__name__": "q869_v2b2b2c_parent", "__file__": s.__file__}
+        exec(compile(parent, "q869_v2b2b2c_parent", "exec"), namespace)
+        c08 = ("C08-B0899", "C08-B0900", "C08-B0901", "C08-B1802", "C08-S-GLOBAL-EMPTY",
+               "C08-S-MULTI-CLASS", "C08-S-OUT-OF-WEEK")
+        identity = [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row]
+        mpb = [f"{scenario}-{suffix}" for scenario, suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items()
+               for suffix in suffixes]
+        b05 = ["B05-" + row[1] for row in B05ScenarioCompilerTests.MATRIX + B05ScenarioCompilerTests.GATED]
+        positive = ["B02-" + row[1] for row in B02PositiveScenarioCompilerTests.CASES]
+        faults = ["B02-" + row[1] for row in B02FaultScenarioCompilerTests.MATRIX]
+        self.assertEqual((len(c08), len(identity), len(mpb), len(b05), len(positive), len(faults)),
+                         (7, 16, 16, 17, 7, 8))
+        for name, keys, args in (("compile_c08_scenario_case", c08, ("2030-01-07",)),
+                                 ("compile_b06_b11_scenario_case", identity, ()),
+                                 ("compile_b01_b03_b04_scenario_case", mpb, ()),
+                                 ("compile_b05_scenario_case", b05, ()),
+                                 ("compile_b02_positive_case", positive, ()),
+                                 ("compile_b02_fault_case", faults, ())):
+            for key in keys:
+                with self.subTest(case=key):
+                    self.assertEqual(s.canonical(namespace[name](key, *args)),
+                                     s.canonical(getattr(s, name)(key, *args)))
+
+
 if __name__ == "__main__":
     unittest.main()
