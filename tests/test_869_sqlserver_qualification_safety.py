@@ -6956,5 +6956,420 @@ class B08CatalogueCoreScenarioTests(unittest.TestCase):
                     self.assertNotIn(json.dumps(value).encode("ascii"),previous)
 
 
+# C1b.2a-V2b.2b.4b.3: independently fixed competency/membership expectations.
+class B08MembershipScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (104,"COMPETENCY-PK","Competency","PRIMARY_KEY","pk_competencies",("id",),None,None,222,153,1),
+        (105,"COMPETENCY-NAME-UNIQUE","Competency","UNIQUE_CONSTRAINT","uq_competencies_name",("name",),None,None,217,154,1),
+        (106,"COMPETENCY-CLASS-FK","Competency","FOREIGN_KEY","fk_competencies_resource_class_code_resource_class_configs",("resource_class_code",),"resource_class_configs.code",None,227,65,2),
+        (107,"COMPETENCY-CLASS-VERSION","Competency","CHECK","ck_competencies_resource_class_version_positive",("resource_class_version",),None,"resource_class_version >= 1",213,72,1),
+        (108,"MEMBERSHIP-RESOURCE-FK","ResourceCompetency","FOREIGN_KEY","fk_resource_competencies_resource_id_resources",("resource_id",),"resources.id",None,326,646,3),
+        (109,"MEMBERSHIP-COMPETENCY-FK","ResourceCompetency","FOREIGN_KEY","fk_resource_competencies_competency_id_competencies",("competency_id",),"competencies.id",None,331,645,3),
+        (110,"MEMBERSHIP-COMPOSITE-PK","ResourceCompetency","PRIMARY_KEY","pk_resource_competencies",("resource_id","competency_id"),None,None,326,647,3),
+    )
+    SOURCES = {"models.py":"a0ec48d43d74cce84fa833df58d25e1f326d6dc3",
+               "resource_class_models.py":"17c94f458f3e8a3e8722de41f1ba500789e0b86b",
+               "base.py":"ca47b1c1702451b7518129860f41aaabd086f772"}
+    MIGRATIONS = {"0001_v2_production_baseline.py":"3c025e52863cb28c0a3f232f39f4ede4c12f0953",
+                  "0018_competency_resource_class.py":"5cfa7b419337a0af35a26cbdc9a5a19204b358e6"}
+    digest = staticmethod(B08UniqueScenarioTests.digest)
+    blob = staticmethod(B08UniqueScenarioTests.blob)
+    uid = staticmethod(B08CoreScenarioTests.uid)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B08-"+r[1] for r in cls.MATRIX]
+        cls.records = [s.compile_b08_membership_case(key) for key in cls.keys]
+
+    def fixed_values(self, ns, model, slot):
+        prefix = "Q869-B"+str(ns)
+        stamp = "2030-01-01T00:00:00Z"
+        if model=="Resource":
+            return B08CoreScenarioTests.fixed_values(self,ns,model,slot)
+        if model=="Competency":
+            return dict(id=self.uid(ns,slot),name=prefix+"-competency"+str(slot),description=None,
+                active=True,sort_order=0,resource_class_code=None,resource_class_version=1,
+                created_at=stamp,updated_at=stamp)
+        if model=="ResourceClassConfig":
+            return dict(code=prefix+"-C"+str(slot),label=prefix+"-class"+str(slot),
+                average_hourly_cost_cad="25.0000",active=True,version=1,created_at=stamp,updated_at=stamp)
+        self.assertEqual(model,"ResourceCompetency")
+        return dict(resource_id=self.uid(ns,11),competency_id=self.uid(ns,12))
+
+    def fixed_image(self, ns, model, slot, **changes):
+        raw = dict(self.fixed_values(ns,model,slot),**changes)
+        columns = ("resource_id","competency_id") if model=="ResourceCompetency" else (("code",) if model=="ResourceClassConfig" else ("id",))
+        refs = []
+        if model=="Competency" and raw["resource_class_code"] is not None:
+            refs=[dict(column="resource_class_code",target_column="code",kind="PHYSICAL",
+                identity=dict(model="ResourceClassConfig",key=dict(code=raw["resource_class_code"])))]
+        if model=="ResourceCompetency":
+            refs=[dict(column=col,target_column="id",kind="PHYSICAL",identity=dict(model=parent,key=dict(id=raw[col])))
+                for col,parent in (("resource_id","Resource"),("competency_id","Competency"))]
+        return dict(identity=dict(model=model,key={col:raw[col] for col in columns}),values=raw,
+            alternate_keys=[dict(name=raw["name"])] if model=="Competency" else [],
+            collision_keys=[],references=refs,expected_row_digest=self.digest(dict(schema_version=3,model=model,values=raw)))
+
+    def test_v2b2b4b3_inventory_source_and_historical_evidence(self):
+        specs = s.b08_membership_case_specification()
+        self.assertEqual([r["case_id"] for r in specs],self.keys)
+        self.assertEqual([r["namespace"] for r in specs],list(range(104,111)))
+        self.assertEqual([r["case_id"] for r in self.records],self.keys)
+        self.assertEqual(len(s.validate_b08_membership_cases(list(reversed(self.records)))),7)
+        self.assertEqual(sum(len(r["managed_slice"]["rows"]) for r in self.records),14)
+        for record,(ns,_,model,category,name,columns,target,predicate,orm_line,migration_line,count) in zip(self.records,self.MATRIX):
+            later=ns in (106,107)
+            file="0018_competency_resource_class.py" if later else "0001_v2_production_baseline.py"
+            source=dict(orm=dict(file="app/infrastructure/sql/models.py",blob=self.SOURCES["models.py"],line=orm_line),
+                naming=dict(file="app/infrastructure/sql/base.py",blob=self.SOURCES["base.py"],line=10),
+                migration=dict(file="migrations/versions/"+file,blob=self.MIGRATIONS[file],line=migration_line))
+            if later:
+                source["migration"]["sqlite_line"]=35 if ns==106 else 41
+            if ns==106:
+                source["target"]=dict(file="app/infrastructure/sql/resource_class_models.py",blob=self.SOURCES["resource_class_models.py"],line=34)
+            elif ns in (108,109):
+                source["target"]=dict(file="app/infrastructure/sql/models.py",blob=self.SOURCES["models.py"],line=268 if ns==108 else 222)
+            self.assertEqual(record["constraint"],dict(model=model,table="competencies" if ns<=107 else "resource_competencies",
+                category=category,name=name,columns=list(columns),target=target,predicate=predicate,source=source))
+            self.assertEqual((record["namespace"],record["evidence_class"],record["fixture"],record["tier"],
+                record["disposition"],record["physical_status"],record["sequence"]),
+                (ns,"SCHEMA_COMPATIBLE_SYNTHETIC",None,None,"BLOCKED","NOT_RUN",["S","REJECT","ROLLBACK","V"]))
+            self.assertEqual(set(record["blocked_by"]),B08UniqueScenarioTests.BASE_BLOCKERS)
+            self.assertEqual(len(record["managed_slice"]["rows"]),count)
+            methods=[("test_r1a_07_actual_orm_metadata_inventory","ORM_METADATA_PK_FK_UNIQUE_FILTERS","ORM_METADATA")]
+            if ns in (106,108,109,110):
+                methods.extend([("test_r1a_02_f01_nullable_and_owned_graph_edges","OFFLINE_NULLABLE_OWNERSHIP","OFFLINE"),
+                    ("test_r1a_10_composite_and_logical_parent_views","OFFLINE_COMPOSITE_PHYSICAL_LOGICAL_REFERENCE_VIEWS","OFFLINE")])
+            self.assertEqual(record["observations"]["evidence_references"],[dict(
+                file="tests/test_869_sqlserver_qualification_safety.py",source_blob="0e1e2a5d3f2e7d77f29c2f727c8afba0c8bd6cd0",
+                test_class="QualificationSafetyTests",test_method=method,scope=scope,correspondence="ANALOGOUS_BEHAVIOR_ONLY",
+                exact_case_executed=False,execution=dict(source_head="d73d98910c35494f64c938f852b1c06a8799b2db",
+                    workflow_number=3310,run_id=46928378604,job_id=143629730477,attempt=1,outcome="PASS",environment=environment))
+                for method,scope,environment in methods])
+
+    def test_v2b2b4b3_actual_metadata_and_both_migrations(self):
+        import ast
+        from app.infrastructure.sql import Base
+        from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint
+        root=Path(s.__file__).resolve().parents[1]
+        for file,sha in self.SOURCES.items():
+            self.assertEqual(self.blob((root/"app/infrastructure/sql"/file).read_bytes()),sha)
+        sources={}
+        for file,sha in self.MIGRATIONS.items():
+            data=(root/"migrations/versions"/file).read_bytes()
+            self.assertEqual(self.blob(data),sha)
+            sources[file]=data.decode()
+        baseline=sources["0001_v2_production_baseline.py"].splitlines()
+        later=ast.parse(sources["0018_competency_resource_class.py"])
+        for ns,_,_,category,name,columns,target,predicate,_,line,_ in self.MATRIX:
+            table=Base.metadata.tables["competencies" if ns<=107 else "resource_competencies"]
+            c,=[c for c in table.constraints if c.name==name]
+            if category=="PRIMARY_KEY":
+                self.assertIs(c,table.primary_key)
+                self.assertEqual(tuple(col.name for col in c.columns),columns)
+            elif category=="UNIQUE_CONSTRAINT":
+                self.assertIsInstance(c,UniqueConstraint)
+                self.assertEqual(tuple(col.name for col in c.columns),columns)
+            elif category=="FOREIGN_KEY":
+                self.assertIsInstance(c,ForeignKeyConstraint)
+                self.assertEqual(tuple(col.name for col in c.columns),columns)
+                self.assertEqual(tuple(e.target_fullname for e in c.elements),(target,))
+            else:
+                self.assertIsInstance(c,CheckConstraint)
+                self.assertEqual(str(c.sqltext),predicate)
+            if ns in (106,107):
+                for start in (line,35 if ns==106 else 41):
+                    call,=[node for node in ast.walk(later) if isinstance(node,ast.Call) and node.lineno==start and
+                           isinstance(node.func,ast.Attribute) and node.func.attr in ("create_foreign_key","create_check_constraint")]
+                    self.assertEqual(ast.literal_eval(call.args[0].args[0]),name)
+                    args=[ast.literal_eval(arg) for arg in call.args[1:]]
+                    expected=(["resource_class_configs",["resource_class_code"],["code"]] if ns==106 else [predicate])
+                    self.assertEqual(args,expected if start!=line else ["competencies"]+expected)
+            else:
+                call=ast.parse(baseline[line-1].strip().rstrip(",")).body[0].value
+                n=next(k.value for k in call.keywords if k.arg=="name")
+                self.assertEqual(ast.literal_eval(n.args[0] if isinstance(n,ast.Call) else n),name)
+                args=[ast.literal_eval(arg) for arg in call.args]
+                self.assertEqual(args,[list(columns),[target]] if category=="FOREIGN_KEY" else list(columns))
+        comp=Base.metadata.tables["competencies"]
+        member=Base.metadata.tables["resource_competencies"]
+        self.assertEqual({c.name for c in comp.constraints},{"pk_competencies","uq_competencies_name",
+            "fk_competencies_resource_class_code_resource_class_configs","ck_competencies_resource_class_version_positive"})
+        self.assertEqual({c.name for c in member.constraints},{"pk_resource_competencies",
+            "fk_resource_competencies_resource_id_resources","fk_resource_competencies_competency_id_competencies"})
+        index,=[i for i in comp.indexes if i.name=="ix_competencies_name"]
+        self.assertFalse(index.unique)
+        self.assertEqual(tuple(c.name for c in index.columns),("name",))
+        self.assertFalse(any(i.unique for i in comp.indexes))
+        lookup=ast.parse(baseline[158].strip()).body[0].value
+        self.assertEqual(ast.literal_eval(lookup.args[0].args[0]),"ix_competencies_name")
+        self.assertEqual(ast.literal_eval(lookup.args[1]),["name"])
+        self.assertIs(ast.literal_eval(next(k.value for k in lookup.keywords if k.arg=="unique")),False)
+        self.assertEqual(comp.c.resource_class_code.type.length,64)
+        self.assertTrue(comp.c.resource_class_code.nullable)
+        self.assertFalse(comp.c.resource_class_version.nullable)
+        self.assertFalse(comp.c.name.nullable)
+        self.assertEqual(tuple(member.c.keys()),("resource_id","competency_id"))
+        self.assertTrue(all(not col.nullable for col in member.c))
+        self.assertEqual(s.relationship_targets("Competency")["resource_class_code"],("ResourceClassConfig","code","PHYSICAL"))
+        self.assertEqual(s.relationship_targets("Resource")["resource_class"],("ResourceClassConfig","code","LOGICAL"))
+        self.assertNotIn("resource_class",{fk.parent.name for fk in Base.metadata.tables["resources"].foreign_keys})
+
+    def test_v2b2b4b3_complete_independent_images_and_graph(self):
+        for r,(ns,_,model,_,_,_,_,_,_,_,_) in zip(self.records,self.MATRIX):
+            start=r["managed_slice"]
+            if ns==106:
+                expected=[self.fixed_image(ns,"ResourceClassConfig",11),
+                          self.fixed_image(ns,"Competency",1,resource_class_code="Q869-B106-C11")]
+            elif ns>=108:
+                expected=[self.fixed_image(ns,"Resource",11),self.fixed_image(ns,"Competency",12),
+                          self.fixed_image(ns,"ResourceCompetency",1)]
+            else:
+                expected=[self.fixed_image(ns,"Competency",1)]
+            actual={self.digest(row["identity"]):row for row in start["rows"]}
+            self.assertEqual(actual,{self.digest(row["identity"]):row for row in expected})
+            self.assertEqual(start["setup_order"],[row["identity"] for row in start["rows"]])
+            self.assertEqual(start["cleanup_order"],list(reversed(start["setup_order"])))
+            for row in expected:
+                for ref in row["references"]:
+                    self.assertLess(start["setup_order"].index(ref["identity"]),start["setup_order"].index(row["identity"]))
+            self.assertEqual(start["state_digest"],self.digest({k:v for k,v in start.items() if k!="state_digest"}))
+            self.assertEqual(start["resource_multiplicity"],[])
+            graph,order,collisions=s.reconcile_managed_graph(start["rows"])
+            self.assertEqual(collisions,{})
+            self.assertEqual([graph[k][2]["identity"] for k in order],start["setup_order"])
+
+    def test_v2b2b4b3_scalar_unique_fk_and_check_attempts(self):
+        for r in self.records[:4]:
+            ns=r["namespace"]
+            o=r["observations"]
+            m,c=o["inputs"]["hypothetical_mutation"],o["inputs"]["controls"]
+            expected=self.fixed_values(ns,"Competency",1 if ns==104 else 9)
+            if ns==104:
+                expected["name"]="Q869-B104-attempt"
+            elif ns==105:
+                expected["name"]="Q869-B105-competency1"
+            elif ns==106:
+                expected["resource_class_code"]="Q869-B106-C19"
+                self.assertEqual(c["permitted_null"],{"resource_class_code":None})
+                nullable=dict(expected,resource_class_code=None)
+                s.normalize_managed_values("Competency",nullable)
+                s.validate_model_profile("Competency",nullable,lambda *_:self.fail("unexpected lookup"),scenarios=("B08",))
+                self.assertEqual(c["required_references"],[dict(column="resource_class_code",
+                    target="resource_class_configs.code",value="Q869-B106-C11",target_valid_required=True)])
+                self.assertEqual(m["missing_target"],dict(column="resource_class_code",target="resource_class_configs.code",
+                    value="Q869-B106-C19",absence_required=True,independent_before_attempt=True,
+                    independent_after_rollback=True,no_namespace_inference=True))
+            else:
+                expected["resource_class_version"]=0
+                self.assertEqual(c["version"],dict(valid=1,invalid=0,equivalent_false=[-1],
+                    null=dict(value=None,predicate_expected="UNKNOWN",column_nullable=False,
+                              obligation="DISTINCT_NOT_NULL",standalone_case=False),
+                    sort_order_profile_only=True,actual_execution=False))
+                with self.assertRaisesRegex(s.SafetyError,"INVALID_RANGE"):
+                    s.validate_model_profile("Competency",expected,lambda *_:self.fail("unexpected lookup"),scenarios=("B08",))
+                with self.assertRaisesRegex(s.SafetyError,"REQUIRED_VALUE"):
+                    s.normalize_managed_values("Competency",dict(expected,resource_class_version=None))
+                with self.assertRaisesRegex(s.SafetyError,"INVALID_RANGE"):
+                    s.validate_model_profile("Competency",dict(expected,resource_class_version=1,sort_order=-1),
+                        lambda *_:self.fail("unexpected lookup"),scenarios=("B08",))
+            self.assertEqual(m["values"],expected)
+            self.assertEqual(m["primary_key_columns"],["id"])
+            self.assertEqual(m["attempted_primary_key"],dict(id=expected["id"]))
+            anchor=dict(model="Competency",key=dict(id=self.uid(ns,1))) if ns==105 else None
+            self.assertEqual(c["name_uniqueness"],dict(name="uq_competencies_name",category="UNIQUE_CONSTRAINT",
+                columns=["name"],predicate=None,lookup_index=dict(name="ix_competencies_name",unique=False),
+                deployed_comparison_verified=False,hypothetical_key=dict(name=expected["name"]),
+                conflicting_anchor=anchor,independent_comparison_required=True))
+            self.assertEqual(m["conflicting_unique_anchor"],anchor)
+            self.assertEqual(m["valid_attempt_references"],[])
+
+    def test_v2b2b4b3_membership_two_parent_isolation_and_exact_duplicate(self):
+        for ns in (108,109,110):
+            r=self.records[ns-104]
+            m=r["observations"]["inputs"]["hypothetical_mutation"]
+            existing=dict(resource_id=self.uid(ns,11),competency_id=self.uid(ns,12))
+            expected=dict(existing)
+            col={108:"resource_id",109:"competency_id",110:None}[ns]
+            if col:
+                expected[col]=self.uid(ns,19)
+                target="resources.id" if ns==108 else "competencies.id"
+                self.assertEqual(m["missing_target"],dict(column=col,target=target,value=self.uid(ns,19),
+                    absence_required=True,independent_before_attempt=True,independent_after_rollback=True,no_namespace_inference=True))
+            else:
+                self.assertIsNone(m["missing_target"])
+            self.assertEqual(m["values"],expected)
+            self.assertEqual(m["primary_key_columns"],["resource_id","competency_id"])
+            self.assertEqual(m["attempted_primary_key"],expected)
+            self.assertEqual(m["conflicting_primary_key"],existing if ns==110 else None)
+            self.assertEqual(m["valid_attempt_references"],[dict(column=c,target_column="id",kind="PHYSICAL",
+                identity=dict(model=parent,key=dict(id=existing[c])),independent_validity_required=True)
+                for c,parent in (("resource_id","Resource"),("competency_id","Competency")) if c!=col])
+            member,=[row for row in r["managed_slice"]["rows"] if row["identity"]["model"]=="ResourceCompetency"]
+            self.assertEqual(member["values"],existing)
+            self.assertEqual(member["values"]==m["values"],ns==110)
+            self.assertEqual(set(member["values"]),{"resource_id","competency_id"})
+
+    def test_v2b2b4b3_rejection_rollback_preservation_and_recovery(self):
+        for r in self.records:
+            ns=r["namespace"]
+            o=r["observations"]
+            m,e=o["inputs"]["hypothetical_mutation"],o["expectation"]
+            pk=ns in (104,110)
+            unique=ns==105
+            primary=m["attempted_primary_key"]
+            anchor=dict(model="Competency",key=dict(id=self.uid(ns,1))) if unique else None
+            self.assertEqual(e["pre_attempt_verification"],dict(deployed_comparison_and_constraint_binding_required=True,
+                competing_constraints_valid_required=True,fixture_anchor_ownership_required=pk,
+                unique_anchor_ownership_required=unique,attempted_primary_key_absence_required=not pk,
+                missing_target_absence_required=ns in (106,108,109),
+                valid_attempt_references_independently_verified_required=ns>=108,no_namespace_inference=True))
+            self.assertEqual(e["independent_verification"],dict(after_transaction_rollback=True,separate_observation=True,
+                target_table="competencies" if ns<=107 else "resource_competencies",attempted_primary_key_absent=not pk,
+                conflicting_anchor_present_and_unchanged=pk,unique_anchor_present_and_unchanged=unique,
+                valid_attempt_references_unchanged_required=ns>=108,no_additional_attempted_effects=True,
+                complete_conflict_and_incoming_reference_scope_required=True,nonfixture_primary_keys_and_row_digests_unchanged=True,
+                no_nonfixture_mutation_or_claim=True,verify_before_owned_cleanup=True,cleanup_and_recovery_disposition_must_be_verified=True))
+            self.assertEqual(e["absent_attempted_primary_key"],None if pk else primary)
+            self.assertEqual(e["conflicting_primary_key"],primary if pk else None)
+            self.assertEqual(e["conflicting_unique_anchor"],anchor)
+            self.assertEqual(e["independent_absence_required"],not pk)
+            self.assertEqual(e["independent_anchor_unchanged_required"],pk)
+            self.assertEqual(e["independent_unique_anchor_unchanged_required"],unique)
+            self.assertEqual(e["preserved_starting_row_digests"],[row["expected_row_digest"] for row in r["managed_slice"]["rows"]])
+            self.assertEqual(o["inputs"]["controls"]["valid_primary_keys"],[row["identity"] for row in r["managed_slice"]["rows"]])
+            self.assertEqual((m["attempts_per_transaction"],m["owned"],m["executable"],m["grant"],m["actual_execution"]),(1,False,False,None,False))
+            self.assertEqual((e["intended_constraint"],e["expected_constraint_category"]),(r["constraint"]["name"],r["constraint"]["category"]))
+            for field in ("rollback_required","isolation_required","mssql_rejection_required",
+                          "actual_engine_constraint_identity_required","independent_starting_rows_unchanged_required",
+                          "independent_nonfixture_preservation_required"):
+                self.assertIs(e[field],True)
+            for field in ("commit_allowed","automatic_retry","fallback","destructive_recovery","constraint_disabling_allowed",
+                          "operational_authority","physical_ownership","actual_rollback_verified",
+                          "actual_preservation_verified","deployed_constraint_binding_verified"):
+                self.assertIs(e[field],False)
+            for field in ("engine_result","error_number","error_message","transaction_result"):
+                self.assertIsNone(e[field])
+            self.assertEqual(e["resource_multiplicity"],[])
+            self.assertEqual(e["wrong_constraint_or_unexpected_success"],"STOP_AND_ROLLBACK")
+            self.assertEqual(e["uncertain_disposition"],"STOP_RETAIN_RECOVERY_OBLIGATIONS")
+            self.assertEqual(o["input_digest"],self.digest(o["inputs"]))
+            self.assertEqual(o["expectation_digest"],self.digest(e))
+
+    def reject(self, wrong):
+        o=wrong["observations"]
+        o["input_digest"]=self.digest(o["inputs"])
+        o["expectation_digest"]=self.digest(o["expectation"])
+        start=wrong["managed_slice"]
+        start["state_digest"]=self.digest({k:v for k,v in start.items() if k!="state_digest"})
+        with self.assertRaisesRegex(s.SafetyError,"B08_MEMBERSHIP_CASE_MISMATCH"):
+            s.validate_b08_membership_case(wrong)
+
+    def test_v2b2b4b3_rehashed_negative_alternatives_and_no_admission(self):
+        for r in self.records:
+            for field,value in (("fixture",{"admitted":True}),("tier","T0"),("physical_status","PASS")):
+                self.reject(dict(copy.deepcopy(r),**{field:value}))
+            for patch in (dict(engine_result="REJECTED",actual_rollback_verified=True),dict(physical_ownership=True),
+                          dict(independent_nonfixture_preservation_required=False),dict(operational_authority=True),
+                          dict(independent_absence_required=not r["observations"]["expectation"]["independent_absence_required"])):
+                wrong=copy.deepcopy(r)
+                wrong["observations"]["expectation"].update(patch)
+                self.reject(wrong)
+            wrong=copy.deepcopy(r)
+            wrong["observations"]["inputs"]["hypothetical_mutation"].update(owned=True,executable=True,grant="T0")
+            self.reject(wrong)
+        wrong=copy.deepcopy(self.records[1])
+        wrong["constraint"].update(category="UNIQUE_INDEX",name="ix_competencies_name")
+        self.reject(wrong)
+        for idx in (2,3):
+            wrong=copy.deepcopy(self.records[idx])
+            wrong["constraint"]["source"]["migration"]=dict(file="migrations/versions/0001_v2_production_baseline.py",
+                blob=self.MIGRATIONS["0001_v2_production_baseline.py"],line=153)
+            self.reject(wrong)
+        wrong=copy.deepcopy(self.records[3])
+        wrong["constraint"].update(name="ck_competencies_sort_order",predicate="sort_order >= 0",columns=["sort_order"])
+        self.reject(wrong)
+        for value in (None,self.uid(106,19)):
+            wrong=copy.deepcopy(self.records[2])
+            m=wrong["observations"]["inputs"]["hypothetical_mutation"]
+            m["values"]["resource_class_code"]=value
+            m["missing_target"]["value"]=value
+            self.reject(wrong)
+        for idx in (2,4,5):
+            wrong=copy.deepcopy(self.records[idx])
+            m=wrong["observations"]["inputs"]["hypothetical_mutation"]
+            bad=dict(identity=dict(model=m["model"],key=m["attempted_primary_key"]),values=m["values"],
+                alternate_keys=s.derived_alternate_keys(m["model"],m["values"]),collision_keys=[],references=[],
+                expected_row_digest=s.managed_row_digest(m["model"],m["values"]))
+            start=wrong["managed_slice"]
+            start["rows"].append(bad)
+            start["setup_order"].append(bad["identity"])
+            start["cleanup_order"].insert(0,bad["identity"])
+            wrong["observations"]["expectation"]["preserved_starting_row_digests"].append(bad["expected_row_digest"])
+            self.reject(wrong)
+        for idx in (4,5,6):
+            for change in ({"primary_key_columns":["competency_id","resource_id"]},
+                           {"attempted_primary_key":{"id":self.uid(110,11)}},
+                           {"valid_attempt_references":[]}):
+                wrong=copy.deepcopy(self.records[idx])
+                wrong["observations"]["inputs"]["hypothetical_mutation"].update(change)
+                self.reject(wrong)
+            wrong=copy.deepcopy(self.records[idx])
+            m=wrong["observations"]["inputs"]["hypothetical_mutation"]
+            m["values"]["description"]="Q869-extra"
+            self.reject(wrong)
+            wrong=copy.deepcopy(self.records[idx])
+            start=wrong["managed_slice"]
+            parent=next(row for row in start["rows"] if row["identity"]==wrong["observations"]["inputs"]["hypothetical_mutation"]["valid_attempt_references"][0]["identity"])
+            start["rows"].remove(parent)
+            start["setup_order"].remove(parent["identity"])
+            start["cleanup_order"].remove(parent["identity"])
+            wrong["observations"]["expectation"]["preserved_starting_row_digests"].remove(parent["expected_row_digest"])
+            self.reject(wrong)
+        for wrong in (self.records[:-1],self.records+[self.records[0]],self.records[:-1]+[self.records[0]]):
+            with self.assertRaisesRegex(s.SafetyError,"B08_MEMBERSHIP_CASE_INVENTORY"):
+                s.validate_b08_membership_cases(wrong)
+
+    def test_v2b2b4b3_preserve_106_records_and_namespace_disjointness(self):
+        source=Path(s.__file__).read_bytes()
+        parent,marker,_=source.partition(b"\n\n# C1b.2a-V2b.2b.4b.3: Competency and ResourceCompetency constraints.")
+        self.assertTrue(marker)
+        self.assertEqual(self.blob(parent),"29541865c7042be49076c099a95cc1f7268db1ab")
+        test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4b.3: independently fixed competency/membership expectations.")
+        self.assertTrue(marker)
+        self.assertEqual(self.blob(test_parent+b'\n\nif __name__ == "__main__":\n    unittest.main()\n'),"0e1e2a5d3f2e7d77f29c2f727c8afba0c8bd6cd0")
+        namespace={"__name__":"q869_4b3_parent","__file__":s.__file__}
+        exec(compile(parent,"q869_4b3_parent","exec"),namespace)
+        groups = (
+            ("compile_c08_scenario_case", ("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK"), ("2030-01-07",)),
+            ("compile_b06_b11_scenario_case", [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row], ()),
+            ("compile_b01_b03_b04_scenario_case", [f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes], ()),
+            ("compile_b05_scenario_case", ["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED], ()),
+            ("compile_b02_positive_case", ["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES], ()),
+            ("compile_b02_fault_case", ["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX], ()),
+            ("compile_b02_final_case", list(B02FinalScenarioCompilerTests.CASES), ()),
+            ("compile_b07_case", ["B07-"+row[1] for row in B07ComparisonScenarioTests.MATRIX], ()),
+            ("compile_b07_population_case", ["B07-"+row[1] for row in B07PopulationScenarioTests.MATRIX], ()),
+            ("compile_b08_unique_case", ["B08-"+row[1] for row in B08UniqueScenarioTests.MATRIX], ()),
+            ("compile_b08_core_case", ["B08-"+row[1] for row in B08CoreScenarioTests.MATRIX], ()),
+            ("compile_b08_catalogue_core_case", ["B08-"+row[1] for row in B08CatalogueCoreScenarioTests.MATRIX], ()))
+        self.assertEqual(sum(len(keys) for _,keys,_ in groups),106)
+        new_keys=set()
+        for record in self.records:
+            for row in record["managed_slice"]["rows"]:
+                new_keys.update(row["identity"]["key"].values())
+            mutation=record["observations"]["inputs"]["hypothetical_mutation"]
+            new_keys.update(mutation["attempted_primary_key"].values())
+            if mutation["missing_target"]:
+                new_keys.add(mutation["missing_target"]["value"])
+        self.assertEqual(len(new_keys),17)
+        for name,keys,args in groups:
+            for key in keys:
+                previous=s.canonical(namespace[name](key,*args))
+                self.assertEqual(previous,s.canonical(getattr(s,name)(key,*args)))
+                for value in new_keys:
+                    self.assertNotIn(json.dumps(value).encode("ascii"),previous)
+
+
 if __name__ == "__main__":
     unittest.main()
