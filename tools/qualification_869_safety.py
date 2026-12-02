@@ -5404,3 +5404,228 @@ def validate_b08_core_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_CORE_CASE_INVENTORY")
     return [validate_b08_core_case(found[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.4b.2: BusinessContact and ResourceClassConfig constraints.
+_B08_CATALOGUE_COMPLETENESS = (
+    "external_id IS NULL OR (external_system IS NOT NULL AND external_entity IS NOT NULL)"
+)
+_B08_CATALOGUE_CASES = (
+    (98, "CONTACT-PK", "BusinessContact", "PRIMARY_KEY", "pk_business_contacts", ("id",), None, 46, 84),
+    (99, "CONTACT-EXTERNAL-MISSING-SYSTEM", "BusinessContact", "CHECK", "ck_business_contacts_business_contact_external_identity_complete", ("external_system", "external_entity", "external_id"), _B08_CATALOGUE_COMPLETENESS, 25, 82),
+    (100, "CONTACT-EXTERNAL-MISSING-ENTITY", "BusinessContact", "CHECK", "ck_business_contacts_business_contact_external_identity_complete", ("external_system", "external_entity", "external_id"), _B08_CATALOGUE_COMPLETENESS, 25, 82),
+    (101, "CONTACT-VERSION", "BusinessContact", "CHECK", "ck_business_contacts_business_contact_version_positive", ("version",), "version >= 1", 30, 83),
+    (102, "RESOURCE-CLASS-PK", "ResourceClassConfig", "PRIMARY_KEY", "pk_resource_class_configs", ("code",), None, 34, 219),
+    (103, "RESOURCE-CLASS-VERSION", "ResourceClassConfig", "CHECK", "ck_resource_class_configs_resource_class_config_version_positive", ("version",), "version >= 1", 28, 218),
+)
+
+
+def b08_catalogue_core_case_specification():
+    result = []
+    for ns, suffix, model, category, name, columns, predicate, line, migration_line in _B08_CATALOGUE_CASES:
+        contact = model == "BusinessContact"
+        constraint = dict(model=model, table="business_contacts" if contact else "resource_class_configs",
+            category=category, name=name, columns=list(columns), target=None, predicate=predicate,
+            source=dict(orm=dict(file="app/infrastructure/sql/" + (
+                "business_contact_models.py" if contact else "resource_class_models.py"),
+                blob="f9850b9dd6a9611d391c8a0fcf8ded72304fbe95" if contact else
+                     "17c94f458f3e8a3e8722de41f1ba500789e0b86b", line=line),
+                naming=dict(file="app/infrastructure/sql/base.py",
+                    blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+                migration=dict(file="migrations/versions/0001_v2_production_baseline.py",
+                    blob="3c025e52863cb28c0a3f232f39f4ede4c12f0953", line=migration_line)))
+        result.append(dict(case_id="B08-"+suffix, scenario="B08", namespace=ns,
+            sequence=["S", "REJECT", "ROLLBACK", "V"], obligation_source="RUNBOOK_B08",
+            evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC", tier=None, disposition="BLOCKED",
+            physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS), constraint=constraint))
+    return result
+
+
+def _b08_catalogue_core_values(ns, model, slot, **updates):
+    require(type(ns) is int and 98 <= ns <= 103 and type(slot) is int and slot in (1, 2, 9),
+            "B08_CATALOGUE_CORE_NAMESPACE")
+    if model == "BusinessContact":
+        require(ns <= 101, "B08_CATALOGUE_CORE_MODEL")
+        return _b08_core_values(ns, model, slot, **updates)
+    require(model == "ResourceClassConfig" and ns >= 102, "B08_CATALOGUE_CORE_MODEL")
+    prefix = f"Q869-B{ns:03d}"
+    stamp = "2030-01-01T00:00:00Z"
+    return dict(dict(code=f"{prefix}-C{slot}", label=f"{prefix}-class{slot}",
+        average_hourly_cost_cad="25.0000", active=True, version=1,
+        created_at=stamp, updated_at=stamp), **updates)
+
+
+def _b08_catalogue_core_row(model, values):
+    require(model in {"BusinessContact", "ResourceClassConfig"} and model in REVIEWED_PROFILES,
+            "B08_CATALOGUE_CORE_MODEL")
+    return dict(identity=derived_identity(model, values), values=values,
+        alternate_keys=derived_alternate_keys(model, values),
+        collision_keys=derived_collision_keys(model, values), references=[],
+        expected_row_digest=managed_row_digest(model, values))
+
+
+def _b08_catalogue_core_history(ns):
+    methods = [("QualificationSafetyTests", "test_r1a_07_actual_orm_metadata_inventory",
+                "ORM_METADATA_PK_FK_UNIQUE_FILTERS")]
+    if ns <= 101:
+        methods.append(("B08UniqueScenarioTests", "test_v2b2b4a_actual_orm_metadata_and_baseline_index_declarations",
+                        "ORM_METADATA_FILTERED_EXTERNAL_IDENTITY_INDEX"))
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py",
+        source_blob="1b631af04af0b193b29c0666208e7205f98b1aae",
+        test_class=cls, test_method=method, scope=scope,
+        correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="fd4146bcb6e3c413ebccf5711245808f08bc0154",
+            workflow_number=3309, run_id=46906009721, job_id=143548345350,
+            attempt=1, outcome="PASS", environment="ORM_METADATA"))
+        for cls, method, scope in methods]
+
+
+def compile_b08_catalogue_core_case(case_id):
+    require(type(case_id) is str, "B08_CATALOGUE_CORE_CASE_IDENTITY")
+    spec = next((r for r in b08_catalogue_core_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_CATALOGUE_CORE_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, category = constraint["model"], constraint["category"]
+    prefix = f"Q869-B{ns:03d}"
+    pk = category == "PRIMARY_KEY"
+    values = lambda slot, **kw: _b08_catalogue_core_values(ns, model, slot, **kw)
+    attempted = values(1 if pk else 9)
+    controls = dict(valid_primary_keys=[], external_identity=None, version=None, competing_index=None)
+    start_values = [values(1)]
+    if model == "BusinessContact":
+        controls["competing_index"] = dict(name="ux_business_contacts_ext_identity",
+            columns=["external_system", "external_entity", "external_id"],
+            predicate="external_id IS NOT NULL", source=dict(
+                orm=dict(file="app/infrastructure/sql/business_contact_models.py",
+                         blob="f9850b9dd6a9611d391c8a0fcf8ded72304fbe95", line=34),
+                migration=dict(file="migrations/versions/0001_v2_production_baseline.py",
+                               blob="3c025e52863cb28c0a3f232f39f4ede4c12f0953", line=90)),
+            deployed_comparison_verified=False, independent_nonconflict_required=True)
+    if pk:
+        attempted["display_name" if model == "BusinessContact" else "label"] = prefix+"-attempt"
+    elif ns in (99, 100):
+        complete = dict(external_system="RESOURCEPLANNER", external_entity="EMPLOYEE", external_id=prefix+"-valid")
+        all_null = dict(external_system=None, external_entity=None, external_id=None)
+        start_values = [values(1, **complete), values(2)]
+        invalid = dict(external_system=None if ns == 99 else "RESOURCEPLANNER",
+            external_entity="EMPLOYEE" if ns == 99 else None, external_id=prefix+"-attempt")
+        attempted.update(invalid)
+        # These are predicate descriptions, never admitted row images or
+        # observations of actual SQL Server behavior.
+        boundary_shapes = (
+            (dict(external_system="", external_entity="EMPLOYEE", external_id=prefix+"-empty-system"), True),
+            (dict(external_system="RESOURCEPLANNER", external_entity="", external_id=prefix+"-empty-entity"), True),
+            (dict(external_system="Q869-OTHER", external_entity="EMPLOYEE", external_id=prefix+"-other-system"), True),
+            (dict(external_system="RESOURCEPLANNER", external_entity="Q869-OTHER", external_id=prefix+"-other-entity"), True),
+            (dict(external_system="RESOURCEPLANNER", external_entity=None, external_id=None), True),
+            (dict(external_system=None, external_entity="EMPLOYEE", external_id=None), True),
+            (dict(external_system="RESOURCEPLANNER", external_entity="EMPLOYEE", external_id=None), True),
+            (dict(external_system=None, external_entity=None, external_id=prefix+"-both-missing"), False),
+        )
+        controls["external_identity"] = dict(complete=complete, all_null=all_null,
+            invalid=invalid, managed_profile_stricter=True, physical_comparison_verified=False,
+            boundary_controls=[dict(values=shape, predicate_expected=truth,
+                managed_profile_admissible=False, owned=False, executable=False,
+                actual_execution=False) for shape, truth in boundary_shapes])
+    else:
+        attempted["version"] = 0
+        controls["version"] = dict(valid=1, invalid=0, equivalent_false=[-1],
+            null=dict(value=None, predicate_expected="UNKNOWN",
+                column_nullable=False, obligation="DISTINCT_NOT_NULL", standalone_case=False),
+            actual_execution=False)
+    rows = [_b08_catalogue_core_row(model, raw) for raw in start_values]
+    graph, order, collisions = reconcile_managed_graph(rows)
+    require(not collisions, "B08_CATALOGUE_CORE_MULTIPLICITY")
+
+    def lookup(kind, identity):
+        raise SafetyError("B08_CATALOGUE_CORE_UNEXPECTED_REFERENCE")
+
+    for kind, raw, _ in graph.values():
+        validate_model_profile(kind, raw, lookup, scenarios=("B08",))
+    starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+        setup_order=[graph[k][2]["identity"] for k in order],
+        cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+    starting["state_digest"] = digest(starting)
+    controls["valid_primary_keys"] = [r["identity"] for r in starting["rows"]]
+    normalize_managed_values(model, attempted)
+    # Only the intended invalid component is removed for the otherwise-valid
+    # profile check; the actual hypothetical insert remains unchanged.
+    ordinary = dict(attempted)
+    if ns in (99, 100):
+        column = "external_system" if ns == 99 else "external_entity"
+        ordinary[column] = complete[column]
+    elif ns in (101, 103):
+        ordinary["version"] = 1
+    validate_model_profile(model, ordinary, lookup, scenarios=("B08",))
+    identity = derived_identity(model, attempted)
+    require((row_key(identity) in graph) == pk, "B08_CATALOGUE_CORE_PK_SCOPE")
+    # The accepted managed alternate-key helper intentionally rejects partial
+    # external identities. The invalid attempt is not a managed row: describe
+    # the source-declared filtered index key including its NULL component.
+    if ns in (99, 100):
+        keys = [{column: attempted[column] for column in
+                 ("external_system", "external_entity", "external_id")}]
+    else:
+        keys = derived_alternate_keys(model, attempted)
+    if model == "BusinessContact":
+        controls["competing_index"]["hypothetical_key"] = keys[0] if keys else None
+    require(not any(key in row["alternate_keys"] for _, _, row in graph.values()
+                    for key in keys), "B08_CATALOGUE_CORE_ALTERNATE_COLLISION")
+    require(not relationship_targets(model), "B08_CATALOGUE_CORE_UNEXPECTED_REFERENCE")
+    primary = identity["key"]
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted,
+        complete_values=True, intended_constraint=constraint["name"], attempted_primary_key=primary,
+        conflicting_primary_key=primary if pk else None, missing_target=None,
+        attempts_per_transaction=1, owned=False, executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=category, intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=True,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True,
+            competing_constraints_valid_required=True, fixture_anchor_ownership_required=pk,
+            attempted_primary_key_absence_required=not pk, missing_target_absence_required=False,
+            no_namespace_inference=True),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True,
+        wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None, error_number=None, error_message=None, transaction_result=None,
+        commit_allowed=False, rollback_required=True, actual_rollback_verified=False,
+        independent_absence_required=not pk, absent_attempted_primary_key=None if pk else primary,
+        independent_anchor_unchanged_required=pk, conflicting_primary_key=primary if pk else None,
+        independent_starting_rows_unchanged_required=True,
+        preserved_starting_row_digests=[r["expected_row_digest"] for r in starting["rows"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table=constraint["table"], attempted_primary_key_absent=not pk,
+            conflicting_anchor_present_and_unchanged=pk, no_additional_attempted_effects=True,
+            complete_conflict_and_incoming_reference_scope_required=True,
+            nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+            verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        constraint_disabling_allowed=False, uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+        physical_ownership=False, deployed_constraint_binding_verified=False, operational_authority=False,
+        resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+            expectation_digest=digest(expectation), evidence_references=_b08_catalogue_core_history(ns)))))
+
+
+def validate_b08_catalogue_core_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str,
+            "B08_CATALOGUE_CORE_CASE_IDENTITY")
+    expected = compile_b08_catalogue_core_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_CATALOGUE_CORE_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_catalogue_core_cases(candidates):
+    require(type(candidates) is list, "B08_CATALOGUE_CORE_CASE_INVENTORY")
+    keys = ["B08-"+row[1] for row in _B08_CATALOGUE_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str,
+                "B08_CATALOGUE_CORE_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_CATALOGUE_CORE_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_CATALOGUE_CORE_CASE_INVENTORY")
+    return [validate_b08_catalogue_core_case(found[key]) for key in keys]
