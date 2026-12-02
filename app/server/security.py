@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 import inspect
-from typing import Any
+from threading import Lock
+from types import FunctionType, MethodType
+from typing import Any, TypeVar
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError, DisconnectionError, IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from ..application.security import (
     AuthPrincipal,
@@ -26,6 +31,7 @@ from ..application.security import (
     PERMISSION_READ_WORK_PACKAGES,
     PERMISSION_SYNC_PROJECTS,
 )
+from .concurrency import AdmissionRejected, BlockingWork
 from .performance import performance_phase
 
 
@@ -235,18 +241,120 @@ def static_auth_resolver(principal: AuthPrincipal | None) -> AuthResolver:
     return resolve
 
 
-async def resolve_principal(resolver: AuthResolver, request: Request) -> AuthPrincipal | None:
-    resolved = resolver(request)
-    if inspect.isawaitable(resolved):
-        return await resolved
-    return resolved
+T = TypeVar("T")
 
 
-async def _csrf_allowed(guard: CsrfGuard, request: Request) -> bool:
-    result = guard(request)
+def _native_async_function(operation: Callable[..., Any]) -> bool:
+    # Inspect only an actual Python function's code (or actual bound method).
+    # A marked sync function, wrapper, partial or arbitrary callable is not
+    # proof that invoking it on the serving loop cannot run synchronous SQL.
+    function = operation.__func__ if type(operation) is MethodType else operation
+    return type(function) is FunctionType and bool(function.__code__.co_flags & inspect.CO_COROUTINE)
+
+
+async def _invoke(
+    operation: Callable[[Request], T | Awaitable[T]],
+    request: Request,
+    blocking_work: BlockingWork | None,
+) -> T:
+    if blocking_work is None or _native_async_function(operation):
+        # None is the explicit, temporary pre-910A.3 composition boundary.
+        # No retry or fallback to this path after rejected admission.
+        result = operation(request)
+    else:
+        # A sync callable may return a coroutine. Its invocation belongs to
+        # the worker, but its asynchronous body belongs to the serving loop.
+        # If the requester disappears before the handoff, close an unclaimed
+        # native coroutine on that loop rather than leaving it unawaited.
+        loop = asyncio.get_running_loop()
+        lock = Lock()
+        abandoned = False
+        pending = None
+
+        def invoke():
+            nonlocal pending
+            value = operation(request)
+            if inspect.iscoroutine(value):
+                with lock:
+                    if abandoned:
+                        loop.call_soon_threadsafe(lambda: value.close())
+                    else:
+                        pending = value
+            return value
+
+        try:
+            result = await blocking_work.run_security(invoke)
+        except BaseException:
+            # Failure before ownership transfers to the requester. Exactly one
+            # side takes responsibility for an unstarted native coroutine.
+            with lock:
+                abandoned = True
+                unclaimed = pending
+                pending = None
+            if unclaimed is not None:
+                unclaimed.close()
+            raise
+        else:
+            # No suspension between the successful handoff and claiming it.
+            # Cancellation of the async body is now ordinary await cancellation.
+            with lock:
+                pending = None
+
     if inspect.isawaitable(result):
-        return bool(await result)
-    return bool(result)
+        return await result
+    return result
+
+
+async def resolve_principal(
+    resolver: AuthResolver,
+    request: Request,
+    *,
+    blocking_work: BlockingWork | None = None,
+) -> AuthPrincipal | None:
+    if blocking_work is not None:
+        # Only the exact known OIDC implementation owns this precheck.
+        # Arbitrary custom resolvers remain authoritative, even without a cookie.
+        from .oidc import OidcSessionResolver
+
+        if type(resolver) is OidcSessionResolver and not resolver.session_token(request):
+            return None
+    return await _invoke(resolver, request, blocking_work)
+
+
+async def _csrf_allowed(
+    guard: CsrfGuard,
+    request: Request,
+    blocking_work: BlockingWork | None = None,
+) -> bool:
+    if blocking_work is not None:
+        from .oidc import OidcCsrfGuard
+
+        if type(guard) is OidcCsrfGuard:
+            proof = guard.precheck(request)
+            if proof is None:
+                return False
+            return await blocking_work.run_security(lambda: guard.validate_proof(request, proof))
+    return bool(await _invoke(guard, request, blocking_work))
+
+
+def is_auth_infrastructure_unavailable(exc: Exception) -> bool:
+    # SQLAlchemy's pool TimeoutError is not Python's general TimeoutError.
+    # Do not treat arbitrary OperationalError/DBAPIError as availability.
+    return isinstance(exc, (AdmissionRejected, PoolTimeoutError, DisconnectionError)) or (
+        isinstance(exc, DBAPIError)
+        and not isinstance(exc, IntegrityError)
+        and exc.connection_invalidated
+    )
+
+
+def auth_unavailable_response() -> JSONResponse:
+    response = _error(
+        503,
+        "service_temporarily_unavailable",
+        "Le service est temporairement indisponible. Veuillez réessayer dans quelques instants.",
+    )
+    response.headers["Retry-After"] = "2"
+    return response
 
 
 def install_authorization_middleware(
@@ -254,6 +362,7 @@ def install_authorization_middleware(
     resolver: AuthResolver,
     *,
     csrf_guard: CsrfGuard | None = None,
+    blocking_work: BlockingWork | None = None,
 ) -> None:
     @app.middleware("http")
     async def authorize(request: Request, call_next):
@@ -264,7 +373,12 @@ def install_authorization_middleware(
             return await call_next(request)
 
         with performance_phase("auth"):
-            principal = await resolve_principal(resolver, request)
+            try:
+                principal = await resolve_principal(resolver, request, blocking_work=blocking_work)
+            except (AdmissionRejected, PoolTimeoutError, DisconnectionError, DBAPIError) as exc:
+                if blocking_work is None or not is_auth_infrastructure_unavailable(exc):
+                    raise
+                return auth_unavailable_response()
             if principal is None:
                 return _error(
                     401,
@@ -293,7 +407,13 @@ def install_authorization_middleware(
                 and principal.auth_mode in {"oidc", "break_glass"}
                 and request.method.upper() in _UNSAFE_METHODS
             ):
-                if not await _csrf_allowed(csrf_guard, request):
+                try:
+                    allowed = await _csrf_allowed(csrf_guard, request, blocking_work)
+                except (AdmissionRejected, PoolTimeoutError, DisconnectionError, DBAPIError) as exc:
+                    if blocking_work is None or not is_auth_infrastructure_unavailable(exc):
+                        raise
+                    return auth_unavailable_response()
+                if not allowed:
                     return _error(
                         403,
                         "csrf_validation_failed",
