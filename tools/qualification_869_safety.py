@@ -5874,3 +5874,221 @@ def validate_b08_membership_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_MEMBERSHIP_CASE_INVENTORY")
     return [validate_b08_membership_case(found[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.4b.4: Project constraint rejection specifications.
+_B08_PROJECT_CASES = (
+    (111, "PROJECT-PK", "PRIMARY_KEY", "pk_projects", "id", None, None, 51, 384, "0001_v2_production_baseline.py", None),
+    (112, "PROJECT-NUMBER-UNIQUE", "UNIQUE_CONSTRAINT", "uq_projects_number", "number", None, None, 53, 385, "0001_v2_production_baseline.py", None),
+    (113, "PROJECT-MANAGER-CONTACT-FK", "FOREIGN_KEY", "fk_projects_project_manager_contact_id_business_contacts", "project_manager_contact_id", "business_contacts.id", None, 58, 383, "0001_v2_production_baseline.py", None),
+    (114, "PROJECT-OVERRIDE-CONTACT-FK", "FOREIGN_KEY", "fk_projects_operational_responsible_override_contact_id_business_contacts", "operational_responsible_override_contact_id", "business_contacts.id", None, 61, 340, "0010_operational_responsibility_context.py", 73),
+    (115, "PROJECT-CO-MANAGERS-VERSION", "CHECK", "ck_projects_co_managers_version_positive", "co_managers_version", None, "co_managers_version >= 1", 41, 43, "0007_project_co_managers.py", 36),
+    (116, "PROJECT-OVERRIDE-VERSION", "CHECK", "ck_projects_operational_responsible_override_version_positive", "operational_responsible_override_version", None, "operational_responsible_override_version >= 1", 45, 112, "0010_operational_responsibility_context.py", 95),
+)
+_B08_PROJECT_MIGRATIONS = {
+    "0001_v2_production_baseline.py": "3c025e52863cb28c0a3f232f39f4ede4c12f0953",
+    "0007_project_co_managers.py": "11c390d673f063da1217e6ee3aeca1dde7b7c7da",
+    "0010_operational_responsibility_context.py": "f581840a9f85a06d89b690f5ccc431640bbf4b1e",
+}
+
+
+def b08_project_case_specification():
+    result = []
+    for ns, suffix, category, name, column, target, predicate, line, migration_line, migration, sqlite_line in _B08_PROJECT_CASES:
+        source = dict(orm=dict(file="app/infrastructure/sql/models.py",
+            blob="a0ec48d43d74cce84fa833df58d25e1f326d6dc3", line=line),
+            naming=dict(file="app/infrastructure/sql/base.py",
+                blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+            migration=dict(file="migrations/versions/"+migration,
+                blob=_B08_PROJECT_MIGRATIONS[migration], line=migration_line))
+        if sqlite_line is not None:
+            source["migration"]["sqlite_line"] = sqlite_line
+        if ns == 114:
+            source["migration"].update(mssql_helper_line=83, sqlite_inline_reference=True,
+                                       sqlite_declares_constraint_name=False)
+        if target:
+            source["target"] = dict(file="app/infrastructure/sql/business_contact_models.py",
+                blob="f9850b9dd6a9611d391c8a0fcf8ded72304fbe95", line=46)
+        constraint = dict(model="Project", table="projects", category=category, name=name,
+            columns=[column], target=target, predicate=predicate, source=source)
+        result.append(dict(case_id="B08-"+suffix, scenario="B08", namespace=ns,
+            sequence=["S", "REJECT", "ROLLBACK", "V"], obligation_source="RUNBOOK_B08",
+            evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC", tier=None, disposition="BLOCKED",
+            physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS), constraint=constraint))
+    return result
+
+
+def _b08_project_values(ns, slot, **updates):
+    require(type(ns) is int and 111 <= ns <= 116 and type(slot) is int and slot in (1, 9),
+            "B08_PROJECT_NAMESPACE")
+    prefix = f"Q869-B{ns:03d}"
+    stamp = "2030-01-01T00:00:00Z"
+    return dict(dict(id=_b08_core_uuid(ns, slot), erp_external_id=None,
+        number=f"{prefix}-P{slot}", name=f"{prefix}-project{slot}", client=None,
+        project_manager_external_id=None, project_manager_name=None, project_manager_contact_id=None,
+        operational_responsible_override_contact_id=None, operational_responsible_override_version=1,
+        co_managers_version=1, status="active", created_at=stamp, updated_at=stamp), **updates)
+
+
+def _b08_project_history(ns):
+    methods = [("test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS", "ORM_METADATA")]
+    if ns in (113, 114):
+        methods.extend([("test_r1a_02_f01_nullable_and_owned_graph_edges", "OFFLINE_NULLABLE_OWNERSHIP", "OFFLINE"),
+            ("test_r1a_10_composite_and_logical_parent_views", "OFFLINE_COMPOSITE_PHYSICAL_LOGICAL_REFERENCE_VIEWS", "OFFLINE")])
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py",
+        source_blob="c0395cbdb18a5d3482bd8cf0ae1eb09960fd09ad", test_class="QualificationSafetyTests",
+        test_method=method, scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="d4d56110197560ec43e83a346c742a1b8023a0d3",
+            workflow_number=3315, run_id=46962821284, job_id=143755474855,
+            attempt=1, outcome="PASS", environment=environment)) for method, scope, environment in methods]
+
+
+def compile_b08_project_case(case_id):
+    require(type(case_id) is str, "B08_PROJECT_CASE_IDENTITY")
+    spec = next((r for r in b08_project_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_PROJECT_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, category = "Project", constraint["category"]
+    column = constraint["columns"][0]
+    pk = category == "PRIMARY_KEY"
+    fk = category == "FOREIGN_KEY"
+    unique = category == "UNIQUE_CONSTRAINT"
+    uid = lambda slot: _b08_core_uuid(ns, slot)
+    anchor = _b08_project_values(ns, 1)
+    attempted = _b08_project_values(ns, 1 if pk else 9)
+    rows, references, missing, unique_anchor = [], [], None, None
+    fk_columns = ("project_manager_contact_id", "operational_responsible_override_contact_id")
+    versions = ("co_managers_version", "operational_responsible_override_version")
+    controls = dict(valid_primary_keys=[], required_references=[], permitted_null={c: None for c in fk_columns},
+        version=None, number_uniqueness=None, competing_versions={c: 1 for c in versions if category != "CHECK" or c != column},
+        logical_manager_identity_is_not_fk=True)
+    if pk:
+        attempted["number"] = f"Q869-B{ns:03d}-attempt"
+        attempted["name"] = f"Q869-B{ns:03d}-attempt"
+    elif unique:
+        attempted["number"] = anchor["number"]
+    elif fk:
+        for col, slot in zip(fk_columns, (11, 12)):
+            parent = _b_identity_row("BusinessContact", _b08_core_values(ns, "BusinessContact", slot))
+            rows.append(parent)
+            anchor[col] = uid(slot)
+            attempted[col] = uid(19) if col == column else uid(slot)
+            references.append(_b_identity_reference(col, parent))
+            controls["required_references"].append(dict(column=col, target="business_contacts.id",
+                value=uid(slot), target_valid_required=True))
+        missing = dict(column=column, target="business_contacts.id", value=uid(19),
+            absence_required=True, independent_before_attempt=True, independent_after_rollback=True,
+            no_namespace_inference=True)
+    else:
+        attempted[column] = 0
+        controls["version"] = dict(column=column, valid=1, invalid=0, equivalent_false=[-1],
+            null=dict(value=None, predicate_expected="UNKNOWN", column_nullable=False,
+                obligation="DISTINCT_NOT_NULL", standalone_case=False), actual_execution=False)
+    row = _b_identity_row(model, anchor, references)
+    rows.append(row)
+    if unique:
+        unique_anchor = row["identity"]
+    controls["number_uniqueness"] = dict(name="uq_projects_number", category="UNIQUE_CONSTRAINT",
+        columns=["number"], predicate=None, deployed_comparison_verified=False,
+        hypothetical_key=dict(number=attempted["number"]), conflicting_anchor=unique_anchor,
+        independent_comparison_required=True)
+    graph, order, collisions = reconcile_managed_graph(rows)
+    require(not collisions, "B08_PROJECT_MULTIPLICITY")
+
+    def lookup(kind, identity):
+        key = row_key(dict(model=kind, key={MODELS[kind][1][0]: identity}))
+        require(key in graph, "UNOWNED_REFERENCE")
+        return graph[key][1]
+
+    for kind, raw, _ in graph.values():
+        validate_model_profile(kind, raw, lookup, scenarios=("B08",))
+    starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+        setup_order=[graph[k][2]["identity"] for k in order],
+        cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+    starting["state_digest"] = digest(starting)
+    controls["valid_primary_keys"] = [r["identity"] for r in starting["rows"]]
+    normalize_managed_values(model, attempted)
+    ordinary = dict(attempted)
+    if category == "CHECK":
+        ordinary[column] = 1
+    validate_model_profile(model, ordinary, lookup, scenarios=("B08",))
+    require(all(ordinary[c] == 1 for c in versions), "B08_PROJECT_VERSION_SCOPE")
+    identity = derived_identity(model, attempted)
+    require((row_key(identity) in graph) == pk, "B08_PROJECT_PK_SCOPE")
+    keys = derived_alternate_keys(model, attempted)
+    matching = [row["identity"] for kind, _, row in graph.values() if kind == model and
+                any(key in row["alternate_keys"] for key in keys)]
+    require(matching == ([unique_anchor] if unique else []), "B08_PROJECT_ALTERNATE_SCOPE")
+    valid_attempt_references = []
+    for col, (parent, target_column, kind) in relationship_targets(model).items():
+        if attempted[col] is None:
+            continue
+        require(kind == "PHYSICAL", "B08_PROJECT_REFERENCE")
+        parent_identity = dict(model=parent, key={target_column: attempted[col]})
+        if missing and col == missing["column"]:
+            require(row_key(parent_identity) not in graph, "B08_PROJECT_MISSING_TARGET")
+        else:
+            lookup(parent, attempted[col])
+            valid_attempt_references.append(dict(column=col, target_column=target_column,
+                kind=kind, identity=parent_identity, independent_validity_required=True))
+    primary = identity["key"]
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted,
+        complete_values=True, intended_constraint=constraint["name"], attempted_primary_key=primary,
+        primary_key_columns=list(MODELS[model][1]), conflicting_primary_key=primary if pk else None,
+        missing_target=missing, valid_attempt_references=valid_attempt_references,
+        conflicting_unique_anchor=unique_anchor, attempts_per_transaction=1, owned=False,
+        executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=category, intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=True,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True,
+            competing_constraints_valid_required=True, fixture_anchor_ownership_required=pk,
+            unique_anchor_ownership_required=unique_anchor is not None,
+            attempted_primary_key_absence_required=not pk, missing_target_absence_required=missing is not None,
+            valid_attempt_references_independently_verified_required=bool(valid_attempt_references),
+            no_namespace_inference=True),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True,
+        wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None, error_number=None, error_message=None, transaction_result=None,
+        commit_allowed=False, rollback_required=True, actual_rollback_verified=False,
+        independent_absence_required=not pk, absent_attempted_primary_key=None if pk else primary,
+        independent_anchor_unchanged_required=pk, conflicting_primary_key=primary if pk else None,
+        independent_unique_anchor_unchanged_required=unique_anchor is not None, conflicting_unique_anchor=unique_anchor,
+        independent_starting_rows_unchanged_required=True,
+        preserved_starting_row_digests=[r["expected_row_digest"] for r in starting["rows"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table=constraint["table"], attempted_primary_key_absent=not pk,
+            conflicting_anchor_present_and_unchanged=pk, unique_anchor_present_and_unchanged=unique_anchor is not None,
+            valid_attempt_references_unchanged_required=bool(valid_attempt_references),
+            no_additional_attempted_effects=True, complete_conflict_and_incoming_reference_scope_required=True,
+            nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+            verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        constraint_disabling_allowed=False, uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+        physical_ownership=False, deployed_constraint_binding_verified=False, operational_authority=False,
+        resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+            expectation_digest=digest(expectation), evidence_references=_b08_project_history(ns)))))
+
+
+def validate_b08_project_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_PROJECT_CASE_IDENTITY")
+    expected = compile_b08_project_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_PROJECT_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_project_cases(candidates):
+    require(type(candidates) is list, "B08_PROJECT_CASE_INVENTORY")
+    keys = ["B08-"+row[1] for row in _B08_PROJECT_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_PROJECT_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_PROJECT_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_PROJECT_CASE_INVENTORY")
+    return [validate_b08_project_case(found[key]) for key in keys]
