@@ -7379,7 +7379,7 @@ class B08ProjectScenarioTests(unittest.TestCase):
         (113,"PROJECT-MANAGER-CONTACT-FK","FOREIGN_KEY","fk_projects_project_manager_contact_id_business_contacts","project_manager_contact_id","business_contacts.id",None,58,383,"0001_v2_production_baseline.py",None,3),
         (114,"PROJECT-OVERRIDE-CONTACT-FK","FOREIGN_KEY","fk_projects_operational_responsible_override_contact_id_business_contacts","operational_responsible_override_contact_id","business_contacts.id",None,61,340,"0010_operational_responsibility_context.py",73,3),
         (115,"PROJECT-CO-MANAGERS-VERSION","CHECK","ck_projects_co_managers_version_positive","co_managers_version",None,"co_managers_version >= 1",41,43,"0007_project_co_managers.py",36,1),
-        (116,"PROJECT-OVERRIDE-VERSION","CHECK","ck_projects_operational_responsible_override_version_positive","operational_responsible_override_version",None,"operational_responsible_override_version >= 1",45,112,"0010_operational_responsibility_context.py",95,1),
+        (116,"PROJECT-OVERRIDE-VERSION","CHECK","ck_projects_ck_projects_operational_responsible_override_version_positive","operational_responsible_override_version",None,"operational_responsible_override_version >= 1",45,112,"0010_operational_responsibility_context.py",95,1),
     )
     SOURCES = {"models.py":"a0ec48d43d74cce84fa833df58d25e1f326d6dc3",
                "base.py":"ca47b1c1702451b7518129860f41aaabd086f772",
@@ -7433,6 +7433,14 @@ class B08ProjectScenarioTests(unittest.TestCase):
             if target:
                 source["target"]=dict(file="app/infrastructure/sql/business_contact_models.py",
                     blob=self.SOURCES["business_contact_models.py"],line=46)
+            if ns==116:
+                orm_name="ck_projects_operational_responsible_override_version_positive"
+                source["orm"]["constraint_name"]=orm_name
+                source["naming"]["convention_line"]=13
+                source["migration"].update(source_constant_name=orm_name,sqlite_inline_constraint_name=orm_name,
+                    mssql_rendered_constraint_name="ck_projects_ck_projects_operational_responsible_override_version_positive",
+                    mssql_name_finalized=False,mssql_rendering_authority="OFFLINE_MIGRATION_DDL",
+                    environment=dict(file="migrations/env.py",blob="a06a207535a58bf0fbc990e3b6157562685017aa",line=23))
             self.assertEqual(r["constraint"],dict(model="Project",table="projects",category=category,name=name,
                 columns=[col],target=target,predicate=predicate,source=source))
             self.assertEqual((r["namespace"],r["evidence_class"],r["fixture"],r["tier"],r["disposition"],
@@ -7463,7 +7471,9 @@ class B08ProjectScenarioTests(unittest.TestCase):
             self.assertEqual(self.blob(data),sha)
             sources[file]=data.decode()
         table=Base.metadata.tables["projects"]
-        self.assertEqual({c.name for c in table.constraints},{row[3] for row in self.MATRIX})
+        self.assertEqual({c.name for c in table.constraints},{
+            "ck_projects_operational_responsible_override_version_positive" if row[0]==116 else row[3]
+            for row in self.MATRIX})
         self.assertFalse(any(i.unique for i in table.indexes))
         self.assertEqual(tuple(c.name for c in table.primary_key.columns),("id",))
         self.assertFalse(table.c.number.nullable)
@@ -7473,7 +7483,8 @@ class B08ProjectScenarioTests(unittest.TestCase):
         self.assertFalse(table.c.project_manager_external_id.foreign_keys)
         self.assertEqual(tuple(c.name for c in Base.metadata.tables["business_contacts"].primary_key.columns),("id",))
         for ns,_,category,name,col,target,predicate,_,line,file,sl,_ in self.MATRIX:
-            c,=[c for c in table.constraints if c.name==name]
+            orm_name="ck_projects_operational_responsible_override_version_positive" if ns==116 else name
+            c,=[c for c in table.constraints if c.name==orm_name]
             if category=="PRIMARY_KEY":
                 self.assertIs(c,table.primary_key)
             elif category=="UNIQUE_CONSTRAINT":
@@ -7511,13 +7522,14 @@ class B08ProjectScenarioTests(unittest.TestCase):
                     self.assertIn("VARCHAR(36) REFERENCES business_contacts(id)",ast.unparse(call_at(sl).args[0]))
                     self.assertNotIn("CONSTRAINT",ast.unparse(call_at(sl).args[0]))
                 else:
-                    self.assertEqual(constants["PROJECT_VERSION_CHECK"],name)
+                    self.assertEqual(constants["PROJECT_VERSION_CHECK"],orm_name)
                     call=call_at(line)
                     self.assertEqual([ast.literal_eval(a) for a in call.args[1:]],["projects",predicate])
                     if ns==115:
                         self.assertEqual(ast.literal_eval(call_at(sl).args[1]),predicate)
                         self.assertEqual(call_at(sl).args[0].args[0].id,"PROJECT_VERSION_CHECK")
                     else:
+                        self.assertEqual(call.args[0].id,"PROJECT_VERSION_CHECK")
                         self.assertIn("INTEGER NOT NULL DEFAULT 1",ast.unparse(call_at(sl).args[0]))
                         self.assertIn("CHECK ("+predicate+")",ast.unparse(call_at(sl).args[0]))
                         self.assertIn("PROJECT_VERSION_CHECK",ast.unparse(call_at(sl).args[0]))
@@ -7607,11 +7619,19 @@ class B08ProjectScenarioTests(unittest.TestCase):
             unique=ns==112
             primary=m["attempted_primary_key"]
             anchor=dict(model="Project",key=dict(id=self.uid(ns,1))) if unique else None
-            self.assertEqual(e["pre_attempt_verification"],dict(deployed_comparison_and_constraint_binding_required=True,
+            pre_attempt=dict(deployed_comparison_and_constraint_binding_required=True,
                 competing_constraints_valid_required=True,fixture_anchor_ownership_required=pk,
                 unique_anchor_ownership_required=unique,attempted_primary_key_absence_required=not pk,
                 missing_target_absence_required=ns in (113,114),
-                valid_attempt_references_independently_verified_required=ns in (113,114),no_namespace_inference=True))
+                valid_attempt_references_independently_verified_required=ns in (113,114),no_namespace_inference=True)
+            if ns==116:
+                pre_attempt["exact_deployed_constraint"]=dict(dialect="mssql",table="projects",
+                    name="ck_projects_ck_projects_operational_responsible_override_version_positive",
+                    columns=["operational_responsible_override_version"],
+                    predicate="operational_responsible_override_version >= 1",
+                    independent_verification_required=True,verified=False,
+                    mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS")
+            self.assertEqual(e["pre_attempt_verification"],pre_attempt)
             self.assertEqual(e["independent_verification"],dict(after_transaction_rollback=True,separate_observation=True,
                 target_table="projects",attempted_primary_key_absent=not pk,
                 conflicting_anchor_present_and_unchanged=pk,unique_anchor_present_and_unchanged=unique,
@@ -7761,6 +7781,131 @@ class B08ProjectScenarioTests(unittest.TestCase):
                 self.assertEqual(previous,s.canonical(getattr(s,name)(key,*args)))
                 for value in new_keys:
                     self.assertNotIn(json.dumps(value).encode("ascii"),previous)
+
+
+    def test_v2b2b4b4_r1_actual_offline_migration_rendering(self):
+        import runpy
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+        from app.infrastructure.sql import Base
+        from sqlalchemy import CheckConstraint
+        root=Path(s.__file__).resolve().parents[1]
+        self.assertEqual(self.blob((root/"migrations/env.py").read_bytes()),"a06a207535a58bf0fbc990e3b6157562685017aa")
+        self.assertEqual(self.blob((root/"app/infrastructure/sql/base.py").read_bytes()),self.SOURCES["base.py"])
+        self.assertEqual(Base.metadata.naming_convention["ck"],"ck_%(table_name)s_%(constraint_name)s")
+        cases=(
+            (115,"0006_asset_requirement_origins:0007_project_co_managers","0007_project_co_managers.py",
+             "ck_projects_co_managers_version_positive","ck_projects_co_managers_version_positive",
+             "co_managers_version >= 1"),
+            (116,"0009_work_package_load_intervals:0010_operational_responsibility_context","0010_operational_responsibility_context.py",
+             "ck_projects_operational_responsible_override_version_positive",
+             "ck_projects_ck_projects_operational_responsible_override_version_positive",
+             "operational_responsible_override_version >= 1"),
+        )
+        for ns,revision,file,orm_name,rendered_name,predicate in cases:
+            path=root/"migrations/versions"/file
+            self.assertEqual(self.blob(path.read_bytes()),self.MIGRATIONS[file])
+            self.assertEqual(runpy.run_path(str(path))["PROJECT_VERSION_CHECK"],orm_name)
+            table=Base.metadata.tables["projects"]
+            constraint,=[c for c in table.constraints if c.name==orm_name]
+            self.assertIsInstance(constraint,CheckConstraint)
+            self.assertEqual(str(constraint.sqltext),predicate)
+            # Execute the real repository Alembic environment, in offline mode only.
+            # Override any configured runtime URL with a hostless dialect URL.
+            result=subprocess.run([sys.executable,"-m","alembic","upgrade",revision,"--sql"],
+                cwd=root,env=dict(os.environ,RESOURCEPLANNER_DATABASE_URL="mssql+pyodbc://"),
+                capture_output=True,text=True,timeout=90,check=True)
+            statements=[line.strip() for line in result.stdout.splitlines()
+                if line.strip().startswith("ALTER TABLE projects ADD CONSTRAINT ") and " CHECK (" in line]
+            self.assertEqual(statements,["ALTER TABLE projects ADD CONSTRAINT "+rendered_name+" CHECK ("+predicate+");"])
+            record=self.records[ns-111]
+            self.assertEqual(record["constraint"]["name"],rendered_name)
+            self.assertEqual(record["constraint"]["predicate"],predicate)
+            self.assertEqual(record["observations"]["inputs"]["hypothetical_mutation"]["intended_constraint"],rendered_name)
+            self.assertEqual(record["observations"]["expectation"]["intended_constraint"],rendered_name)
+            if ns==116:
+                self.assertNotEqual(orm_name,rendered_name)
+                self.assertNotIn("ALTER TABLE projects ADD CONSTRAINT "+orm_name+" CHECK ("+predicate+");",statements)
+                source=record["constraint"]["source"]
+                self.assertEqual(source["orm"]["constraint_name"],orm_name)
+                self.assertEqual(source["migration"]["source_constant_name"],orm_name)
+                self.assertEqual(source["migration"]["mssql_rendered_constraint_name"],rendered_name)
+                # Execute the actual SQLite inline helper without any engine/connection.
+                output=io.StringIO()
+                context=MigrationContext.configure(dialect_name="sqlite",
+                    opts=dict(as_sql=True,output_buffer=output,target_metadata=Base.metadata,literal_binds=True))
+                with Operations.context(context):
+                    runpy.run_path(str(path))["_add_project_version"]()
+                sqlite_statement="ALTER TABLE projects ADD COLUMN operational_responsible_override_version INTEGER NOT NULL DEFAULT 1 CONSTRAINT "+orm_name+" CHECK ("+predicate+");"
+                self.assertEqual(output.getvalue().strip(),sqlite_statement)
+                self.assertEqual(source["migration"]["sqlite_inline_constraint_name"],orm_name)
+
+    def test_v2b2b4b4_r1_exact_rejected_replay_and_wrong_authorities(self):
+        # Reverse only the three bounded compiler edits; prove exact rejected blob
+        # identity before executing the old compiler. No Git history/network needed.
+        source=Path(s.__file__).read_bytes()
+        old_name=b"ck_projects_operational_responsible_override_version_positive"
+        new_name=b"ck_projects_ck_projects_operational_responsible_override_version_positive"
+        self.assertEqual(source.count(new_name),1)
+        rejected=source.replace(new_name,old_name,1)
+        for indent,section in ((b"        ",b"source authority"),(b"    ",b"deployed binding")):
+            begin=indent+b"# F01 NS116 "+section+b" begin\n"
+            end=indent+b"# F01 NS116 "+section+b" end\n"
+            before,found,tail=rejected.partition(begin)
+            self.assertTrue(found)
+            _,found,after=tail.partition(end)
+            self.assertTrue(found)
+            rejected=before+after
+        self.assertEqual(self.blob(rejected),"2d7f30b17d40ad20c48bf0a7856ab717fe1921a3")
+        namespace={"__name__":"q869_4b4_rejected","__file__":s.__file__}
+        exec(compile(rejected,"q869_4b4_rejected","exec"),namespace)
+        old_records=[namespace["compile_b08_project_case"](key) for key in self.keys]
+        for old,current in zip(old_records[:5],self.records[:5]):
+            self.assertEqual(s.canonical(old),s.canonical(current))
+        corrected=copy.deepcopy(self.records[-1])
+        old=old_records[-1]
+        # Removing only corrected authority fields and recomputing the affected
+        # digests must restore every byte of the formerly rejected NS116 record.
+        constraint=corrected["constraint"]
+        self.assertEqual(constraint["name"],new_name.decode())
+        constraint["name"]=old_name.decode()
+        del constraint["source"]["orm"]["constraint_name"]
+        del constraint["source"]["naming"]["convention_line"]
+        for field in ("source_constant_name","sqlite_inline_constraint_name","mssql_rendered_constraint_name",
+                      "mssql_name_finalized","mssql_rendering_authority","environment"):
+            del constraint["source"]["migration"][field]
+        obs=corrected["observations"]
+        obs["inputs"]["hypothetical_mutation"]["intended_constraint"]=old_name.decode()
+        obs["expectation"]["intended_constraint"]=old_name.decode()
+        del obs["expectation"]["pre_attempt_verification"]["exact_deployed_constraint"]
+        obs["input_digest"]=self.digest(obs["inputs"])
+        obs["expectation_digest"]=self.digest(obs["expectation"])
+        self.assertEqual(s.canonical(corrected),s.canonical(old))
+        self.reject(copy.deepcopy(old))
+        for invalid in (old_name.decode(),"operational_responsible_override_version_positive",None):
+            wrong=copy.deepcopy(self.records[-1])
+            wrong["constraint"]["name"]=invalid
+            wrong["constraint"]["source"]["migration"]["mssql_rendered_constraint_name"]=invalid
+            o=wrong["observations"]
+            o["inputs"]["hypothetical_mutation"]["intended_constraint"]=invalid
+            o["expectation"]["intended_constraint"]=invalid
+            o["expectation"]["pre_attempt_verification"]["exact_deployed_constraint"]["name"]=invalid
+            self.reject(wrong)
+        for patch in (dict(verified=True),dict(independent_verification_required=False),
+                      dict(mismatch_or_unknown="CONTINUE"),dict(predicate="operational_responsible_override_version > 0")):
+            wrong=copy.deepcopy(self.records[-1])
+            wrong["observations"]["expectation"]["pre_attempt_verification"]["exact_deployed_constraint"].update(patch)
+            self.reject(wrong)
+        wrong=copy.deepcopy(self.records[-1])
+        del wrong["observations"]["expectation"]["pre_attempt_verification"]["exact_deployed_constraint"]
+        self.reject(wrong)
+        identities={(row["identity"]["model"],self.digest(row["identity"]["key"]))
+            for record in self.records for row in record["managed_slice"]["rows"]}
+        self.assertEqual(len(identities),10)
+        for record in self.records:
+            mutation=record["observations"]["inputs"]["hypothetical_mutation"]
+            identities.add((mutation["model"],self.digest(mutation["attempted_primary_key"])))
+        self.assertEqual(len(identities),15)
 
 
 if __name__ == "__main__":

@@ -5883,7 +5883,7 @@ _B08_PROJECT_CASES = (
     (113, "PROJECT-MANAGER-CONTACT-FK", "FOREIGN_KEY", "fk_projects_project_manager_contact_id_business_contacts", "project_manager_contact_id", "business_contacts.id", None, 58, 383, "0001_v2_production_baseline.py", None),
     (114, "PROJECT-OVERRIDE-CONTACT-FK", "FOREIGN_KEY", "fk_projects_operational_responsible_override_contact_id_business_contacts", "operational_responsible_override_contact_id", "business_contacts.id", None, 61, 340, "0010_operational_responsibility_context.py", 73),
     (115, "PROJECT-CO-MANAGERS-VERSION", "CHECK", "ck_projects_co_managers_version_positive", "co_managers_version", None, "co_managers_version >= 1", 41, 43, "0007_project_co_managers.py", 36),
-    (116, "PROJECT-OVERRIDE-VERSION", "CHECK", "ck_projects_operational_responsible_override_version_positive", "operational_responsible_override_version", None, "operational_responsible_override_version >= 1", 45, 112, "0010_operational_responsibility_context.py", 95),
+    (116, "PROJECT-OVERRIDE-VERSION", "CHECK", "ck_projects_ck_projects_operational_responsible_override_version_positive", "operational_responsible_override_version", None, "operational_responsible_override_version >= 1", 45, 112, "0010_operational_responsibility_context.py", 95),
 )
 _B08_PROJECT_MIGRATIONS = {
     "0001_v2_production_baseline.py": "3c025e52863cb28c0a3f232f39f4ede4c12f0953",
@@ -5909,6 +5909,17 @@ def b08_project_case_specification():
         if target:
             source["target"] = dict(file="app/infrastructure/sql/business_contact_models.py",
                 blob="f9850b9dd6a9611d391c8a0fcf8ded72304fbe95", line=46)
+        # F01 NS116 source authority begin
+        if ns == 116:
+            orm_name = "ck_projects_operational_responsible_override_version_positive"
+            source["orm"]["constraint_name"] = orm_name
+            source["naming"]["convention_line"] = 13
+            source["migration"].update(source_constant_name=orm_name,
+                sqlite_inline_constraint_name=orm_name, mssql_rendered_constraint_name=name,
+                mssql_name_finalized=False, mssql_rendering_authority="OFFLINE_MIGRATION_DDL",
+                environment=dict(file="migrations/env.py",
+                    blob="a06a207535a58bf0fbc990e3b6157562685017aa", line=23))
+        # F01 NS116 source authority end
         constraint = dict(model="Project", table="projects", category=category, name=name,
             columns=[column], target=target, predicate=predicate, source=source)
         result.append(dict(case_id="B08-"+suffix, scenario="B08", namespace=ns,
@@ -6068,6 +6079,14 @@ def compile_b08_project_case(case_id):
         constraint_disabling_allowed=False, uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
         physical_ownership=False, deployed_constraint_binding_verified=False, operational_authority=False,
         resource_multiplicity=[])
+    # F01 NS116 deployed binding begin
+    if ns == 116:
+        expectation["pre_attempt_verification"]["exact_deployed_constraint"] = dict(
+            dialect="mssql", table=constraint["table"], name=constraint["name"],
+            columns=constraint["columns"], predicate=constraint["predicate"],
+            independent_verification_required=True, verified=False,
+            mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS")
+    # F01 NS116 deployed binding end
     inputs = dict(controls=controls, hypothetical_mutation=mutation)
     return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
         observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
