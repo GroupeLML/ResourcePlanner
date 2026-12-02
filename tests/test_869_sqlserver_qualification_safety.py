@@ -6274,5 +6274,320 @@ class B08UniqueScenarioTests(unittest.TestCase):
                     self.assertEqual(s.canonical(namespace[name](key, *args)), s.canonical(getattr(s, name)(key, *args)))
 
 
+# C1b.2a-V2b.2b.4b.1: independently fixed core rejection expectations.
+class B08CoreScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (89, "RESOURCE-PK", "Resource", "PRIMARY_KEY", "pk_resources", ("id",), None, 426, 1),
+        (90, "RESOURCE-COORDINATOR-FK", "Resource", "FOREIGN_KEY", "fk_resources_coordinator_contact_id_business_contacts", ("coordinator_contact_id",), "business_contacts.id", 425, 3),
+        (91, "USER-PK", "AppUser", "PRIMARY_KEY", "pk_app_users", ("id",), None, 295, 1),
+        (92, "USER-CONTACT-FK", "AppUser", "FOREIGN_KEY", "fk_app_users_business_contact_id_business_contacts", ("business_contact_id",), "business_contacts.id", 293, 3),
+        (93, "USER-ERP-FK", "AppUser", "FOREIGN_KEY", "fk_app_users_erp_user_id_erp_user_directory", ("erp_user_id",), "erp_user_directory.user_id", 294, 0),
+        (94, "USER-OIDC-MISSING-ISSUER", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 292, 2),
+        (95, "USER-OIDC-MISSING-SUBJECT", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 292, 2),
+        (96, "USER-OIDC-EMPTY-ISSUER", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 292, 2),
+        (97, "USER-OIDC-EMPTY-SUBJECT", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 292, 2),
+    )
+    PREDICATE = "(issuer IS NULL AND subject IS NULL) OR (issuer IS NOT NULL AND subject IS NOT NULL AND issuer <> '' AND subject <> '')"
+    digest = staticmethod(B08UniqueScenarioTests.digest)
+    blob = staticmethod(B08UniqueScenarioTests.blob)
+
+    @staticmethod
+    def uid(ns, slot):
+        return "8694b000-0000-4000-8000-" + str(ns).zfill(3) + str(slot).zfill(9)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B08-" + row[1] for row in cls.MATRIX]
+        cls.records = [s.compile_b08_core_case(key) for key in cls.keys]
+
+    def test_v2b2b4b1_inventory(self):
+        self.assertEqual([r["case_id"] for r in self.records], self.keys)
+        for record, (ns, suffix, model, category, name, columns, target, line, count) in zip(self.records, self.MATRIX):
+            c = record["constraint"]
+            self.assertEqual((record["namespace"], c["model"], c["category"], c["name"], tuple(c["columns"]), c["target"], c["source"]["migration"]["line"]),
+                             (ns, model, category, name, columns, target, line))
+            self.assertEqual(c["predicate"], self.PREDICATE if ns >= 94 else None)
+            self.assertEqual(c["table"], "resources" if ns in (89, 90) else "app_users")
+            orm = "models.py" if ns in (89, 90) else "identity_models.py"
+            self.assertEqual(c["source"]["orm"], dict(file="app/infrastructure/sql/"+orm,
+                blob=B08UniqueScenarioTests.SOURCES[orm], line={89:268,90:273,91:66,92:77,93:72}.get(ns,26)))
+            self.assertEqual(c["source"]["migration"], dict(file=B08UniqueScenarioTests.MIGRATION,
+                blob=B08UniqueScenarioTests.MIGRATION_BLOB, line=line))
+            self.assertEqual(c["source"]["naming"], dict(file="app/infrastructure/sql/base.py",
+                blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10))
+            if target:
+                source = "erp_user_models.py" if ns == 93 else "business_contact_models.py"
+                self.assertEqual(c["source"]["target"], dict(file="app/infrastructure/sql/"+source,
+                    blob=B08UniqueScenarioTests.SOURCES[source], line=13 if ns == 93 else 46))
+            else:
+                self.assertNotIn("target", c["source"])
+            self.assertEqual(record["evidence_class"], "PROFILE_GATED" if ns == 93 else "SCHEMA_COMPATIBLE_SYNTHETIC")
+            self.assertEqual((record["fixture"], record["tier"], record["disposition"], record["physical_status"]), (None, None, "BLOCKED", "NOT_RUN"))
+            self.assertEqual(len(record["managed_slice"]["rows"]) if record["managed_slice"] else 0, count)
+            self.assertTrue(B08UniqueScenarioTests.BASE_BLOCKERS <= set(record["blocked_by"]))
+        self.assertEqual(len(s.validate_b08_core_cases(list(reversed(self.records)))), 9)
+
+    def test_v2b2b4b1_metadata_and_migration(self):
+        import ast
+        from app.infrastructure.sql import Base
+        from sqlalchemy import CheckConstraint
+        root = Path(s.__file__).resolve().parents[1]
+        sources = dict(B08UniqueScenarioTests.SOURCES)
+        sources["base.py"] = "ca47b1c1702451b7518129860f41aaabd086f772"
+        for file in ("models.py", "identity_models.py", "business_contact_models.py", "erp_user_models.py", "base.py"):
+            self.assertEqual(self.blob((root / "app/infrastructure/sql" / file).read_bytes()), sources[file])
+        migration = (root / B08UniqueScenarioTests.MIGRATION).read_bytes()
+        self.assertEqual(self.blob(migration), B08UniqueScenarioTests.MIGRATION_BLOB)
+        lines = migration.decode().splitlines()
+        for ns, _, model, category, name, columns, target, line, _ in self.MATRIX:
+            table = Base.metadata.tables["resources" if model == "Resource" else "app_users"]
+            matches = [c for c in table.constraints if c.name == name]
+            self.assertEqual(len(matches), 1)
+            c = matches[0]
+            call = ast.parse(lines[line-1].strip().rstrip(",")).body[0].value
+            self.assertEqual(ast.literal_eval(next(k.value for k in call.keywords if k.arg == "name").args[0]), name)
+            if category == "CHECK":
+                self.assertIsInstance(c, CheckConstraint)
+                self.assertEqual(str(c.sqltext), self.PREDICATE)
+                self.assertEqual(ast.literal_eval(call.args[0]), self.PREDICATE)
+            elif category == "PRIMARY_KEY":
+                self.assertIs(c, table.primary_key)
+                self.assertEqual(tuple(col.name for col in c.columns), columns)
+                self.assertEqual(tuple(ast.literal_eval(arg) for arg in call.args), columns)
+            else:
+                self.assertEqual(tuple(col.name for col in c.columns), columns)
+                self.assertEqual(tuple(e.target_fullname for e in c.elements), (target,))
+                self.assertEqual(ast.literal_eval(call.args[0]), list(columns))
+                self.assertEqual(ast.literal_eval(call.args[1]), [target])
+        self.assertEqual(s.relationship_targets("Resource")["resource_class"], ("ResourceClassConfig", "code", "LOGICAL"))
+        self.assertNotIn("resource_class", {fk.parent.name for fk in Base.metadata.tables["resources"].foreign_keys})
+        self.assertEqual({fk.parent.name: fk.target_fullname for fk in Base.metadata.tables["resources"].foreign_keys}, {"coordinator_contact_id": "business_contacts.id"})
+
+    def test_v2b2b4b1_namespace(self):
+        from uuid import UUID
+        ids = [s._b08_core_uuid(ns, slot) for ns in range(89, 121) for slot in range(1, 100)]
+        self.assertEqual(ids, [self.uid(ns, slot) for ns in range(89, 121) for slot in range(1, 100)])
+        self.assertEqual(len(set(ids)), 3168)
+        self.assertTrue(all(len(v) == 36 and str(UUID(v)) == v for v in ids))
+        self.assertTrue(set(ids).isdisjoint(s._b_identity_uuid(ns, slot) for ns in range(1, 89) for slot in range(1, 100)))
+        self.assertEqual(s._b08_core_uuid(120, 999999999), self.uid(120, 999999999))
+        for ns, slot in ((88, 1), (121, 1), (89, 0), (89, 1000000000), (True, 1), (89, True), ("89", 1), (89, 1.0)):
+            with self.assertRaisesRegex(s.SafetyError, "B08_CORE_NAMESPACE"):
+                s._b08_core_uuid(ns, slot)
+
+    def fixed_values(self, ns, model, slot):
+        common = dict(id=self.uid(ns, slot), active=True, email=None, created_at="2030-01-01T00:00:00Z", updated_at="2030-01-01T00:00:00Z")
+        prefix = "Q869-B" + str(ns).zfill(3)
+        if model == "Resource":
+            return dict(common, name=prefix+"-R"+str(slot), external_id=None, residence_city=None, coordinator_contact_id=None,
+                resource_class=None, competencies=None, note=None, erp_status=None, erp_active=True, erp_department_description=None,
+                erp_department_code=None, erp_employee_class=None, erp_supervisor_external_id=None, erp_phone=None, erp_branch_code=None, erp_contact_id=None, sort_order=0)
+        if model == "AppUser":
+            return dict(common, display_name=prefix+"-U"+str(slot), issuer=None, subject=None, employee_external_id=None, erp_user_id=None, business_contact_id=None, roles_json="[]")
+        return dict(common, display_name=prefix+"-C"+str(slot), phone=None, source="LOCAL", external_system=None, external_entity=None, external_id=None, version=1)
+
+    def test_v2b2b4b1_images_and_dependencies(self):
+        for record, (ns, _, model, _, _, _, _, _, count) in zip(self.records, self.MATRIX):
+            if not count:
+                self.assertIsNone(record["managed_slice"])
+                continue
+            start = record["managed_slice"]
+            expected = [(model, 1)] if ns in (89, 91) else [(model, 1), (model, 2)]
+            if ns in (90, 92):
+                expected.append(("BusinessContact", 11))
+            images = {r["values"]["id"]: r for r in start["rows"]}
+            self.assertEqual(set(images), {self.uid(ns, slot) for _, slot in expected})
+            for kind, slot in expected:
+                raw = self.fixed_values(ns, kind, slot)
+                references, alternate = [], []
+                if slot == 1 and ns in (90, 92):
+                    col = "coordinator_contact_id" if ns == 90 else "business_contact_id"
+                    raw[col] = self.uid(ns, 11)
+                    references = [dict(column=col, target_column="id", kind="PHYSICAL", identity=dict(model="BusinessContact", key=dict(id=raw[col])))]
+                    if ns == 92:
+                        alternate = [{col: raw[col]}]
+                if slot == 1 and ns >= 94:
+                    raw.update(issuer="Q869-B"+str(ns).zfill(3)+"-issuer", subject="Q869-B"+str(ns).zfill(3)+"-subject")
+                    alternate = [dict(issuer=raw["issuer"], subject=raw["subject"])]
+                row = images[raw["id"]]
+                self.assertEqual(row, dict(identity=dict(model=kind, key=dict(id=raw["id"])), values=raw,
+                    alternate_keys=alternate, collision_keys=[], references=references,
+                    expected_row_digest=self.digest(dict(schema_version=3, model=kind, values=raw))))
+            self.assertEqual(start["setup_order"], [r["identity"] for r in start["rows"]])
+            self.assertEqual(start["cleanup_order"], list(reversed(start["setup_order"])))
+            self.assertEqual(start["resource_multiplicity"], [])
+            if ns in (90, 92):
+                self.assertLess(start["setup_order"].index(images[self.uid(ns,11)]["identity"]),
+                                start["setup_order"].index(images[self.uid(ns,1)]["identity"]))
+            self.assertEqual(start["state_digest"], self.digest({k:v for k,v in start.items() if k != "state_digest"}))
+            s.reconcile_managed_graph(start["rows"])
+
+    def test_v2b2b4b1_rejected_attempts_and_controls(self):
+        for record, (ns, _, model, category, name, _, target, _, _) in zip(self.records, self.MATRIX):
+            o = record["observations"]
+            m, controls, e = o["inputs"]["hypothetical_mutation"], o["inputs"]["controls"], o["expectation"]
+            pk = ns in (89, 91)
+            expected = self.fixed_values(ns, model, 1 if pk else 9)
+            prefix = "Q869-B"+str(ns).zfill(3)
+            if pk:
+                expected["name" if ns == 89 else "display_name"] = prefix+"-attempt"
+            elif ns in (90, 92, 93):
+                col = {90:"coordinator_contact_id",92:"business_contact_id",93:"erp_user_id"}[ns]
+                expected[col] = prefix+"-missing" if ns == 93 else self.uid(ns, 19)
+                self.assertEqual(m["missing_target"], dict(column=col, target=target, value=expected[col],
+                    absence_required=True, independent_before_attempt=True, independent_after_rollback=True, no_namespace_inference=True))
+                self.assertEqual(controls["permitted_null"], {col:None})
+                self.assertEqual(controls["required_references"], [dict(column=col, target=target, value=prefix+"-existing" if ns==93 else self.uid(ns,11), target_valid_required=True)])
+            else:
+                pair = {94:(None,prefix+"-subject"),95:(prefix+"-issuer",None),96:("",prefix+"-subject"),97:(prefix+"-issuer","")}[ns]
+                expected.update(issuer=pair[0], subject=pair[1])
+                self.assertEqual(controls["oidc"]["invalid"], dict(issuer=pair[0], subject=pair[1]))
+                self.assertEqual(controls["oidc"]["complete"], dict(issuer=prefix+"-issuer", subject=prefix+"-subject"))
+                self.assertEqual(controls["oidc"]["both_null"], dict(issuer=None, subject=None))
+            self.assertEqual(m["values"], expected)
+            self.assertEqual(m["intended_constraint"], name)
+            self.assertEqual(m["attempts_per_transaction"], 1)
+            self.assertEqual((m["owned"],m["executable"],m["grant"],m["actual_execution"]), (False,False,None,False))
+            self.assertEqual(e["independent_absence_required"], not pk)
+            self.assertEqual(e["absent_attempted_primary_key"], None if pk else {"id":expected["id"]})
+            self.assertEqual(e["independent_anchor_unchanged_required"], pk)
+            self.assertEqual(e["conflicting_primary_key"], {"id":expected["id"]} if pk else None)
+            self.assertEqual(e["pre_attempt_verification"], dict(deployed_comparison_and_constraint_binding_required=True,
+                competing_constraints_valid_required=True, fixture_anchor_ownership_required=pk,
+                attempted_primary_key_absence_required=not pk, missing_target_absence_required=category=="FOREIGN_KEY",
+                no_namespace_inference=True))
+            self.assertEqual(e["independent_verification"], dict(after_transaction_rollback=True, separate_observation=True,
+                target_table="resources" if ns in (89,90) else "app_users", attempted_primary_key_absent=not pk,
+                conflicting_anchor_present_and_unchanged=pk, no_additional_attempted_effects=True,
+                complete_conflict_and_incoming_reference_scope_required=True,
+                nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+                verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True))
+            start = record["managed_slice"]
+            self.assertEqual(e["preserved_starting_row_digests"], None if start is None else [row["expected_row_digest"] for row in start["rows"]])
+            self.assertEqual(e["wrong_constraint_or_unexpected_success"], "STOP_AND_ROLLBACK")
+            self.assertEqual(e["uncertain_disposition"], "STOP_RETAIN_RECOVERY_OBLIGATIONS")
+            self.assertEqual(e["resource_multiplicity"], [])
+            for field in ("engine_result","error_number","error_message","transaction_result"):
+                self.assertIsNone(e[field])
+            for field in ("actual_rollback_verified","actual_preservation_verified","deployed_constraint_binding_verified","physical_ownership","fallback","destructive_recovery"):
+                self.assertIs(e[field], False)
+            if ns >= 94:
+                self.assertEqual(controls["oidc"]["equivalent_false_controls"], [dict(issuer="",subject=""),dict(issuer=None,subject=""),dict(issuer="",subject=None)])
+                self.assertTrue(controls["oidc"]["managed_profile_stricter"])
+                self.assertFalse(controls["oidc"]["physical_comparison_verified"])
+                for row in start["rows"]:
+                    if row["values"]["issuer"] is not None:
+                        self.assertNotEqual((row["values"]["issuer"],row["values"]["subject"]), (expected["issuer"],expected["subject"]))
+            history = o["evidence_references"]
+            expected_methods = ["test_r1a_07_actual_orm_metadata_inventory"]
+            if ns in (90,92):
+                expected_methods.append("test_r1a_02_f01_nullable_and_owned_graph_edges")
+            if ns == 90:
+                expected_methods.append("test_r1a_10_composite_and_logical_parent_views")
+            if ns >= 91:
+                expected_methods.append("test_r1a_03_f02_filtered_app_user_views")
+            self.assertEqual([ref["test_method"] for ref in history], expected_methods)
+            for i, ref in enumerate(history):
+                self.assertEqual(ref["source_blob"], "7b807250cdcf8aec775e9f678da870b9536c05ae")
+                self.assertEqual(ref["test_class"], "QualificationSafetyTests")
+                self.assertEqual(ref["correspondence"], "ANALOGOUS_BEHAVIOR_ONLY")
+                self.assertFalse(ref["exact_case_executed"])
+                self.assertEqual(ref["execution"], dict(source_head="73d9aacca475579581c1ae93fd0308d55c02c060",workflow_number=3308,run_id=46798223790,job_id=143177645298,attempt=1,outcome="PASS",environment="ORM_METADATA" if i==0 else "OFFLINE"))
+            self.assertTrue(e["rollback_required"] and e["independent_nonfixture_preservation_required"])
+            self.assertFalse(e["commit_allowed"] or e["automatic_retry"] or e["operational_authority"])
+            self.assertEqual(o["input_digest"], self.digest(o["inputs"]))
+            self.assertEqual(o["expectation_digest"], self.digest(e))
+
+    def test_v2b2b4b1_erp_gate_and_negative_alternatives(self):
+        gated = self.records[4]
+        self.assertIsNone(gated["managed_slice"])
+        self.assertTrue({"APPUSER_ERP_USER_ID_RESTRICTED","ERP_TARGET_PROFILE_UNSUPPORTED"} <= set(gated["blocked_by"]))
+        controls = gated["observations"]["inputs"]["controls"]["gated_controls"]
+        self.assertFalse(controls["managed"])
+        self.assertIsNone(controls["null_user"]["erp_user_id"])
+        self.assertEqual(controls["linked_user"]["erp_user_id"], "Q869-B093-existing")
+        with self.assertRaisesRegex(s.SafetyError, "UNSUPPORTED_RELATION"):
+            s.normalize_managed_values("AppUser", controls["linked_user"])
+        for record in self.records:
+            for field, changes in (("inputs", {"hypothetical_mutation":dict(record["observations"]["inputs"]["hypothetical_mutation"], owned=True)}),
+                                   ("expectation", {"engine_result":"REJECTED","actual_rollback_verified":True}),
+                                   ("expectation", {"rollback_required":False,"commit_allowed":True}),
+                                   ("expectation", {"operational_authority":True,"physical_ownership":True}),
+                                   ("expectation", {"automatic_retry":True,"fallback":True}),
+                                   ("expectation", {"independent_nonfixture_preservation_required":False}),
+                                   ("inputs", {"hypothetical_mutation":dict(record["observations"]["inputs"]["hypothetical_mutation"], executable=True,grant="T0")}),
+                                   ("expectation", {"independent_absence_required":not record["observations"]["expectation"]["independent_absence_required"]})):
+                wrong = copy.deepcopy(record)
+                o = wrong["observations"]
+                o[field].update(changes)
+                o[{"inputs":"input_digest","expectation":"expectation_digest"}[field]] = self.digest(o[field])
+                with self.assertRaisesRegex(s.SafetyError, "B08_CORE_CASE_MISMATCH"):
+                    s.validate_b08_core_case(wrong)
+            wrong = copy.deepcopy(record)
+            wrong["tier"] = "T0"
+            with self.assertRaisesRegex(s.SafetyError, "B08_CORE_CASE_MISMATCH"):
+                s.validate_b08_core_case(wrong)
+        for ns in (89,90,91,92,94,95,96,97):
+            wrong = copy.deepcopy(self.records[ns-89])
+            start = wrong["managed_slice"]
+            m = wrong["observations"]["inputs"]["hypothetical_mutation"]
+            # Coherently reimage an invalid attempted row; even when structural
+            # normalization accepts its shape, it must not enter an owned slice.
+            bad = dict(identity=dict(model=m["model"],key=m["attempted_primary_key"]),
+                values=m["values"], alternate_keys=s.derived_alternate_keys(m["model"],m["values"]),
+                collision_keys=[], references=[], expected_row_digest=s.managed_row_digest(m["model"],m["values"]))
+            start["rows"].append(bad)
+            start["setup_order"].append(bad["identity"])
+            start["cleanup_order"].insert(0,bad["identity"])
+            start["state_digest"] = self.digest({k:v for k,v in start.items() if k!="state_digest"})
+            with self.assertRaisesRegex(s.SafetyError, "B08_CORE_CASE_MISMATCH"):
+                s.validate_b08_core_case(wrong)
+        for ns in (90,92,93,94,95,96,97):
+            wrong = copy.deepcopy(self.records[ns-89])
+            o = wrong["observations"]
+            m = o["inputs"]["hypothetical_mutation"]
+            if ns in (90,92,93):
+                column = m["missing_target"]["column"]
+                m["values"][column] = None
+                m["missing_target"]["value"] = None
+            else:
+                m["values"].update(issuer=None,subject=None)
+                o["inputs"]["controls"]["oidc"]["invalid"] = dict(issuer=None,subject=None)
+            o["input_digest"] = self.digest(o["inputs"])
+            with self.assertRaisesRegex(s.SafetyError, "B08_CORE_CASE_MISMATCH"):
+                s.validate_b08_core_case(wrong)
+        for wrong in (self.records[:-1], self.records+[self.records[0]], self.records[:-1]+[self.records[0]]):
+            with self.assertRaisesRegex(s.SafetyError, "B08_CORE_CASE_INVENTORY"):
+                s.validate_b08_core_cases(wrong)
+
+    def test_v2b2b4b1_preserve_91_predecessor_records(self):
+        source = Path(s.__file__).read_bytes()
+        parent, marker, _ = source.partition(b"\n\n# C1b.2a-V2b.2b.4b.1: core Resource/AppUser rejection specifications.")
+        self.assertTrue(marker)
+        self.assertEqual(self.blob(parent), "ce32b8b13eafbde815b158bb235d06e89568a596")
+        test_parent, marker, tail = Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4b.1: independently fixed core rejection expectations.")
+        self.assertTrue(marker)
+        self.assertEqual(self.blob(test_parent+b'\n\nif __name__ == "__main__":\n    unittest.main()\n'), "7b807250cdcf8aec775e9f678da870b9536c05ae")
+        namespace = {"__name__":"q869_4b1_parent","__file__":s.__file__}
+        exec(compile(parent,"q869_4b1_parent","exec"),namespace)
+        groups = (
+            ("compile_c08_scenario_case", ("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK"), ("2030-01-07",)),
+            ("compile_b06_b11_scenario_case", [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row], ()),
+            ("compile_b01_b03_b04_scenario_case", [f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes], ()),
+            ("compile_b05_scenario_case", ["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED], ()),
+            ("compile_b02_positive_case", ["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES], ()),
+            ("compile_b02_fault_case", ["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX], ()),
+            ("compile_b02_final_case", list(B02FinalScenarioCompilerTests.CASES), ()),
+            ("compile_b07_case", ["B07-"+row[1] for row in B07ComparisonScenarioTests.MATRIX], ()),
+            ("compile_b07_population_case", ["B07-"+row[1] for row in B07PopulationScenarioTests.MATRIX], ()),
+            ("compile_b08_unique_case", ["B08-"+row[1] for row in B08UniqueScenarioTests.MATRIX], ()))
+        self.assertEqual(sum(len(keys) for _,keys,_ in groups),91)
+        for name,keys,args in groups:
+            for key in keys:
+                previous = s.canonical(namespace[name](key,*args))
+                self.assertEqual(previous,s.canonical(getattr(s,name)(key,*args)))
+                self.assertNotIn(b"8694b000-0000-4000-8000-",previous)
+
+
 if __name__ == "__main__":
     unittest.main()

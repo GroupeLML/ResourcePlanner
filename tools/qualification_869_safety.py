@@ -5166,3 +5166,241 @@ def validate_b08_unique_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_UNIQUE_CASE_INVENTORY")
     return [validate_b08_unique_case(found[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.4b.1: core Resource/AppUser rejection specifications.
+# Valid starting images only; hypothetical invalid inserts are not managed rows.
+_B08_CORE_OIDC = ("(issuer IS NULL AND subject IS NULL) OR "
+                  "(issuer IS NOT NULL AND subject IS NOT NULL AND issuer <> '' AND subject <> '')")
+_B08_CORE_CASES = (
+    (89, "RESOURCE-PK", "Resource", "PRIMARY_KEY", "pk_resources", ("id",), None, 268, 426),
+    (90, "RESOURCE-COORDINATOR-FK", "Resource", "FOREIGN_KEY", "fk_resources_coordinator_contact_id_business_contacts", ("coordinator_contact_id",), "business_contacts.id", 273, 425),
+    (91, "USER-PK", "AppUser", "PRIMARY_KEY", "pk_app_users", ("id",), None, 66, 295),
+    (92, "USER-CONTACT-FK", "AppUser", "FOREIGN_KEY", "fk_app_users_business_contact_id_business_contacts", ("business_contact_id",), "business_contacts.id", 77, 293),
+    (93, "USER-ERP-FK", "AppUser", "FOREIGN_KEY", "fk_app_users_erp_user_id_erp_user_directory", ("erp_user_id",), "erp_user_directory.user_id", 72, 294),
+    (94, "USER-OIDC-MISSING-ISSUER", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 26, 292),
+    (95, "USER-OIDC-MISSING-SUBJECT", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 26, 292),
+    (96, "USER-OIDC-EMPTY-ISSUER", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 26, 292),
+    (97, "USER-OIDC-EMPTY-SUBJECT", "AppUser", "CHECK", "ck_app_users_oidc_identity_complete", ("issuer", "subject"), None, 26, 292),
+)
+
+
+def _b08_core_uuid(namespace, slot):
+    require(type(namespace) is int and 89 <= namespace <= 120 and
+            type(slot) is int and 1 <= slot <= 999999999, "B08_CORE_NAMESPACE")
+    return uuid_text(f"8694b000-0000-4000-8000-{namespace:03d}{slot:09d}")
+
+
+def b08_core_case_specification():
+    result = []
+    for ns, suffix, model, category, name, columns, target, line, migration_line in _B08_CORE_CASES:
+        gated = ns == 93
+        source = "models.py" if model == "Resource" else "identity_models.py"
+        constraint = dict(model=model, table="resources" if model == "Resource" else "app_users",
+            category=category, name=name, columns=list(columns), target=target,
+            predicate=_B08_CORE_OIDC if category == "CHECK" else None,
+            source=dict(orm=dict(file="app/infrastructure/sql/"+source,
+                blob=_B08_UNIQUE_ORM_BLOBS[source], line=line),
+                naming=dict(file="app/infrastructure/sql/base.py",
+                    blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+                migration=dict(file="migrations/versions/0001_v2_production_baseline.py",
+                    blob="3c025e52863cb28c0a3f232f39f4ede4c12f0953", line=migration_line)))
+        if target:
+            target_source = "business_contact_models.py" if ns != 93 else "erp_user_models.py"
+            constraint["source"]["target"] = dict(file="app/infrastructure/sql/"+target_source,
+                blob=(_B08_UNIQUE_ORM_BLOBS[target_source] if ns != 93 else
+                      "5ea8d35464e39265c5c92a54e52ccb41879af386"), line=46 if ns != 93 else 13)
+        result.append(dict(case_id="B08-"+suffix, scenario="B08", namespace=ns,
+            sequence=["S", "REJECT", "ROLLBACK", "V"], obligation_source="RUNBOOK_B08",
+            evidence_class="PROFILE_GATED" if gated else "SCHEMA_COMPATIBLE_SYNTHETIC",
+            tier=None, disposition="BLOCKED", physical_status="NOT_RUN",
+            reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS)+(
+                ["APPUSER_ERP_USER_ID_RESTRICTED", "ERP_TARGET_PROFILE_UNSUPPORTED"] if gated else []),
+            constraint=constraint))
+    return result
+
+
+def _b08_core_values(ns, model, slot, **updates):
+    prefix = f"Q869-B{ns:03d}"
+    stamp = "2030-01-01T00:00:00Z"
+    common = dict(id=_b08_core_uuid(ns, slot), active=True, email=None,
+                  created_at=stamp, updated_at=stamp)
+    if model == "Resource":
+        base = dict(common, name=f"{prefix}-R{slot}", external_id=None, residence_city=None,
+            coordinator_contact_id=None, resource_class=None, competencies=None, note=None,
+            erp_status=None, erp_active=True, erp_department_description=None,
+            erp_department_code=None, erp_employee_class=None, erp_supervisor_external_id=None,
+            erp_phone=None, erp_branch_code=None, erp_contact_id=None, sort_order=0)
+    elif model == "AppUser":
+        base = dict(common, display_name=f"{prefix}-U{slot}", issuer=None, subject=None,
+            employee_external_id=None, erp_user_id=None, business_contact_id=None, roles_json="[]")
+    else:
+        require(model == "BusinessContact", "B08_CORE_MODEL")
+        base = dict(common, display_name=f"{prefix}-C{slot}", phone=None, source="LOCAL",
+            external_system=None, external_entity=None, external_id=None, version=1)
+    return dict(base, **updates)
+
+
+def _b08_core_history(ns):
+    methods = [("test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS")]
+    if ns in (90, 92):
+        methods.append(("test_r1a_02_f01_nullable_and_owned_graph_edges", "OFFLINE_NULLABLE_OWNERSHIP"))
+    if ns == 90:
+        methods.append(("test_r1a_10_composite_and_logical_parent_views", "OFFLINE_PHYSICAL_LOGICAL_REFERENCE_VIEWS"))
+    if ns >= 91:
+        methods.append(("test_r1a_03_f02_filtered_app_user_views", "OFFLINE_FILTERED_USER_KEYS"))
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py",
+        source_blob="7b807250cdcf8aec775e9f678da870b9536c05ae",
+        test_class="QualificationSafetyTests", test_method=method, scope=scope,
+        correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="73d9aacca475579581c1ae93fd0308d55c02c060",
+            workflow_number=3308, run_id=46798223790, job_id=143177645298,
+            attempt=1, outcome="PASS", environment="ORM_METADATA" if i == 0 else "OFFLINE"))
+        for i, (method, scope) in enumerate(methods)]
+
+
+def compile_b08_core_case(case_id):
+    require(type(case_id) is str, "B08_CORE_CASE_IDENTITY")
+    spec = next((r for r in b08_core_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_CORE_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, category = constraint["model"], constraint["category"]
+    uid = lambda slot: _b08_core_uuid(ns, slot)
+    prefix = f"Q869-B{ns:03d}"
+    values = lambda kind, slot, **kw: _b08_core_values(ns, kind, slot, **kw)
+    rows, starting, prerequisites = [], None, []
+    pk = category == "PRIMARY_KEY"
+    missing, oidc = None, None
+    attempted = values(model, 1 if pk else 9)
+    controls = dict(valid_primary_keys=[], required_references=[], permitted_null=None,
+                    oidc=None, prerequisites=prerequisites)
+    if pk:
+        rows.append(_b_identity_row(model, values(model, 1)))
+        # Different otherwise valid payload makes unchanged-anchor verification meaningful.
+        attempted.update({("name" if model == "Resource" else "display_name"): prefix+"-attempt"})
+    elif category == "FOREIGN_KEY":
+        column = constraint["columns"][0]
+        target_value = prefix+"-missing" if ns == 93 else uid(19)
+        valid_value = prefix+"-existing" if ns == 93 else uid(11)
+        missing = dict(column=column, target=constraint["target"], value=target_value,
+                       absence_required=True, independent_before_attempt=True, independent_after_rollback=True,
+                       no_namespace_inference=True)
+        controls["permitted_null"] = {column: None}
+        controls["required_references"] = [dict(column=column, target=constraint["target"],
+            value=valid_value, target_valid_required=True)]
+        attempted[column] = target_value
+        if ns == 93:
+            prerequisites.extend(["APPUSER_ERP_USER_ID_MUST_REMAIN_NULL_IN_REVIEWED_PROFILE",
+                "VALID_ERP_DIRECTORY_TARGET_CONTROL_NOT_ADMITTED",
+                "ERP_DIRECTORY_OWNERSHIP_PROFILE_UNSUPPORTED"])
+            controls["gated_controls"] = dict(null_user=values(model, 2),
+                linked_user=values(model, 1, erp_user_id=valid_value),
+                managed=False, valid_target_profile_required=True)
+        else:
+            parent = _b_identity_row("BusinessContact", values("BusinessContact", 11))
+            rows.extend([parent, _b_identity_row(model, values(model, 1, **{column: valid_value}),
+                [_b_identity_reference(column, parent)]), _b_identity_row(model, values(model, 2))])
+    else:
+        complete = dict(issuer=prefix+"-issuer", subject=prefix+"-subject")
+        alternative = {94: dict(issuer=None, subject=complete["subject"]),
+            95: dict(issuer=complete["issuer"], subject=None),
+            96: dict(issuer="", subject=complete["subject"]),
+            97: dict(issuer=complete["issuer"], subject="")}[ns]
+        rows.extend([_b_identity_row(model, values(model, 1, **complete)),
+                     _b_identity_row(model, values(model, 2))])
+        attempted.update(alternative)
+        oidc = dict(complete=complete, both_null=dict(issuer=None, subject=None),
+            invalid=alternative, equivalent_false_controls=[
+                dict(issuer="", subject=""), dict(issuer=None, subject=""),
+                dict(issuer="", subject=None)], physical_comparison_verified=False,
+            managed_profile_stricter=True, other_constraints_valid_required=True)
+        controls["oidc"] = oidc
+    if ns != 93:
+        graph, order, collisions = reconcile_managed_graph(rows)
+        require(not collisions, "B08_CORE_MULTIPLICITY")
+
+        def lookup(kind, identity):
+            key = row_key(dict(model=kind, key={"id": identity}))
+            require(key in graph, "UNOWNED_REFERENCE")
+            return graph[key][1]
+
+        for kind, raw, _ in graph.values():
+            validate_model_profile(kind, raw, lookup, scenarios=("B08",))
+        starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+            setup_order=[graph[k][2]["identity"] for k in order],
+            cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+        starting["state_digest"] = digest(starting)
+        controls["valid_primary_keys"] = [r["identity"] for r in starting["rows"]]
+        normalize_managed_values(model, attempted)
+        # For the deliberately invalid OIDC pair, check all unrelated profile
+        # fields using the accepted both-null shape, not the invalid row.
+        ordinary = dict(attempted, issuer=None, subject=None) if oidc else attempted
+        validate_model_profile(model, ordinary, lookup, scenarios=("B08",))
+        require((row_key(derived_identity(model, attempted)) in graph) == pk, "B08_CORE_PK_SCOPE")
+        keys = derived_alternate_keys(model, attempted)
+        require(not any(key in row["alternate_keys"] for kind, _, row in graph.values()
+                        if kind == model for key in keys), "B08_CORE_ALTERNATE_COLLISION")
+        for column, (parent, target_column, _) in relationship_targets(model).items():
+            if attempted[column] is not None:
+                require(target_column == "id", "B08_CORE_REFERENCE")
+                if missing and column == missing["column"]:
+                    require(row_key(dict(model=parent, key={"id": attempted[column]})) not in graph,
+                            "B08_CORE_MISSING_TARGET")
+                else:
+                    lookup(parent, attempted[column])
+    primary = {"id": attempted["id"]}
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted,
+        complete_values=True, intended_constraint=constraint["name"],
+        attempted_primary_key=primary, conflicting_primary_key=primary if pk else None,
+        missing_target=missing, attempts_per_transaction=1, owned=False, executable=False,
+        grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=category, intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=starting is not None,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True,
+            competing_constraints_valid_required=True, fixture_anchor_ownership_required=pk,
+            attempted_primary_key_absence_required=not pk, missing_target_absence_required=missing is not None,
+            no_namespace_inference=True),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True,
+        wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None, error_number=None, error_message=None, transaction_result=None,
+        commit_allowed=False, rollback_required=True, actual_rollback_verified=False,
+        independent_absence_required=not pk, absent_attempted_primary_key=None if pk else primary,
+        independent_anchor_unchanged_required=pk, conflicting_primary_key=primary if pk else None,
+        independent_starting_rows_unchanged_required=True,
+        preserved_starting_row_digests=None if starting is None else [r["expected_row_digest"] for r in starting["rows"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table=constraint["table"], attempted_primary_key_absent=not pk,
+            conflicting_anchor_present_and_unchanged=pk, no_additional_attempted_effects=True,
+            complete_conflict_and_incoming_reference_scope_required=True,
+            nonfixture_primary_keys_and_row_digests_unchanged=True,
+            no_nonfixture_mutation_or_claim=True, verify_before_owned_cleanup=True,
+            cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS", physical_ownership=False,
+        deployed_constraint_binding_verified=False, operational_authority=False, resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+            expectation_digest=digest(expectation), evidence_references=_b08_core_history(ns)))))
+
+
+def validate_b08_core_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_CORE_CASE_IDENTITY")
+    expected = compile_b08_core_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_CORE_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_core_cases(candidates):
+    require(type(candidates) is list, "B08_CORE_CASE_INVENTORY")
+    keys = ["B08-"+row[1] for row in _B08_CORE_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_CORE_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_CORE_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_CORE_CASE_INVENTORY")
+    return [validate_b08_core_case(found[key]) for key in keys]
