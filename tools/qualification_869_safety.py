@@ -4893,3 +4893,276 @@ def validate_b07_population_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B07_POP_CASE_INVENTORY")
     return [validate_b07_population_case(found[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.4a: independent offline uniqueness rejection obligations.
+# Neither the starting slice nor the hypothetical attempted values are a plan,
+# physical ownership, SQL instruction, or grant. Never reconcile invalid rows
+# into the starting graph or claim an actual engine/transaction outcome.
+_B08_UNIQUE_CASES = (
+    ("B08-RESOURCE-EXTERNAL-ID", 79, "Resource", "resources", "ux_resources_external_id_not_null", ("external_id",), "external_id IS NOT NULL", False, "resource_identity_constraints.py", 8, 435),
+    ("B08-USER-OIDC", 80, "AppUser", "app_users", "ux_app_users_oidc_identity_not_null", ("issuer", "subject"), "issuer IS NOT NULL AND subject IS NOT NULL", False, "identity_models.py", 32, 304),
+    ("B08-USER-EMPLOYEE", 81, "AppUser", "app_users", "ux_app_users_employee_external_id_not_null", ("employee_external_id",), "employee_external_id IS NOT NULL", False, "identity_models.py", 41, 302),
+    ("B08-USER-CONTACT", 82, "AppUser", "app_users", "ux_app_users_business_contact_id_not_null", ("business_contact_id",), "business_contact_id IS NOT NULL", False, "identity_models.py", 56, 301),
+    ("B08-USER-ERP", 83, "AppUser", "app_users", "ux_app_users_erp_user_id_not_null", ("erp_user_id",), "erp_user_id IS NOT NULL", False, "identity_models.py", 48, 303),
+    ("B08-CONTACT-EXTERNAL-IDENTITY", 84, "BusinessContact", "business_contacts", "ux_business_contacts_ext_identity", ("external_system", "external_entity", "external_id"), "external_id IS NOT NULL", False, "business_contact_models.py", 34, 90),
+    ("B08-DEMAND-NONNULL", 85, "WorkforceRequest", "workforce_requests", "ux_workforce_requests_demand_number", ("legacy_demand_number",), None, False, "identity_constraints.py", 10, 828),
+    ("B08-DEMAND-SECOND-NULL", 86, "WorkforceRequest", "workforce_requests", "ux_workforce_requests_demand_number", ("legacy_demand_number",), None, True, "identity_constraints.py", 10, 828),
+    ("B08-SEGMENT-NONNULL", 87, "ResourceRequirement", "resource_requirements", "ux_resource_requirements_segment_id", ("legacy_segment_id",), None, False, "identity_constraints.py", 15, 1134),
+    ("B08-SEGMENT-SECOND-NULL", 88, "ResourceRequirement", "resource_requirements", "ux_resource_requirements_segment_id", ("legacy_segment_id",), None, True, "identity_constraints.py", 15, 1134),
+)
+_B08_UNIQUE_ORM_BLOBS = {
+    "resource_identity_constraints.py": "3624f27269c409de472eb309974e9a747d7e3127",
+    "identity_constraints.py": "837248169a71280c30a61452675eb9b35da347c1",
+    "identity_models.py": "cfc18df8ea121e832e7156351b2bf423ca3d0c33",
+    "business_contact_models.py": "f9850b9dd6a9611d391c8a0fcf8ded72304fbe95",
+    "models.py": "a0ec48d43d74cce84fa833df58d25e1f326d6dc3",
+}
+_B08_UNIQUE_GATED = frozenset({83, 85, 86, 87, 88})
+_B08_UNIQUE_BLOCKERS = (
+    "CASE_TO_TIER_AUTHORITY", "ALLOCATION_AUTHORITY_UNVERIFIED",
+    "PHYSICAL_EXECUTION", "INDEPENDENT_OUTCOME", "DEPLOYMENT_BINDING_UNVERIFIED",
+    "GLOBAL_POPULATION_BACKGROUND_UNVERIFIED", "EVIDENCE_DISPOSITION_REVIEW_REQUIRED",
+    "DEPLOYED_COMPARISON_UNVERIFIED", "PHYSICAL_COLLISION_AND_FK_AUTHORITY_UNVERIFIED",
+    "TRANSACTION_DISPOSITION_UNVERIFIED", "NONFIXTURE_PRESERVATION_UNVERIFIED",
+    "ACTUAL_ENGINE_CONSTRAINT_EVIDENCE_REQUIRED",
+)
+
+
+def b08_unique_case_specification():
+    result = []
+    for key, ns, model, table, index, columns, predicate, second_null, source, line, migration_line in _B08_UNIQUE_CASES:
+        gated = ns in _B08_UNIQUE_GATED
+        extra = (["APPUSER_ERP_USER_ID_RESTRICTED", "ERP_TARGET_PROFILE_UNSUPPORTED"] if ns == 83 else
+                 ["LEGACY_PROFILE_GATED", "COMPLETE_ORIGINATING_RELATIONSHIPS_UNVERIFIED"] if ns >= 85 else [])
+        if second_null:
+            extra += ["TABLE_WIDE_NULL_SLOT_AUTHORITY_UNVERIFIED", "SEPARATE_NULL_CASE_AUTHORIZATION_REQUIRED"]
+        result.append(dict(case_id=key, scenario="B08", namespace=ns, sequence=["S", "REJECT", "ROLLBACK", "V"],
+            obligation_source="RUNBOOK_B08", evidence_class="PROFILE_GATED" if gated else "SCHEMA_COMPATIBLE_SYNTHETIC",
+            tier=None, disposition="BLOCKED", physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS)+extra, constraint=dict(model=model, table=table, index=index,
+                columns=list(columns), unique=True, sqlite_where=predicate, mssql_where=predicate,
+                source=dict(orm=dict(file="app/infrastructure/sql/"+source, blob=_B08_UNIQUE_ORM_BLOBS[source], line=line),
+                    model=dict(file="app/infrastructure/sql/"+(source if model in {"AppUser", "BusinessContact"} else "models.py"),
+                        blob=_B08_UNIQUE_ORM_BLOBS[source if model in {"AppUser", "BusinessContact"} else "models.py"],
+                        line={"Resource": 265, "AppUser": 23, "BusinessContact": 20, "WorkforceRequest": 492, "ResourceRequirement": 817}[model]),
+                    migration=dict(file="migrations/versions/0001_v2_production_baseline.py",
+                        blob="3c025e52863cb28c0a3f232f39f4ede4c12f0953", line=migration_line))),
+            dialect_expectation=dict(mssql="REJECT", sqlite="ALLOW" if second_null else "REJECT",
+                null_rule="FILTERED_MULTIPLE_NULLS" if predicate else "MSSQL_ONE_NULL_SQLITE_MULTIPLE_NULLS",
+                comparison_verified=False, engine_observed=False)))
+    return result
+
+
+def _b08_unique_history(ns):
+    methods = (("test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS"),
+        ("test_r1a_09_resource_nonunique_collision_and_owned_multiplicity", "OFFLINE_RESOURCE_COLLISION_AND_MULTIPLICITY"),
+        ("test_v1_r2_resource_physical_key_views_and_nulls", "OFFLINE_RESOURCE_KEY_VIEWS_NULLS_AND_COLLISIONS"),
+        ("test_v1_r2_legacy_unfiltered_unique_keys", "OFFLINE_LEGACY_KEY_VIEWS_AND_COLLISIONS"),
+        ("test_v1_r2a_sqlite_null_behavior_is_not_sqlserver_authority", "MINIMAL_SQLITE_UNIQUE_NULL_AND_DUPLICATE_CONTROL"),
+        ("test_r1a_13_draft_profiles_remain_gated", "OFFLINE_PROFILE_GATES"))
+    selected = (0, 1, 2) if ns == 79 else (0, 3, 4, 5) if ns >= 85 else (0,)
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py", source_blob="3534ee534af823f99075a869ed0a78bbc44f017e",
+        test_class="QualificationSafetyTests", test_method=methods[i][0], scope=methods[i][1],
+        correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="e04f7f1450a64e713695779da21db32a8fa3d168", workflow_number=3307,
+            run_id=46727092379, job_id=142928062441, attempt=1, outcome="PASS",
+            environment="SQLITE_MINIMAL" if i == 4 else "ORM_METADATA" if i == 0 else "OFFLINE")) for i in selected]
+
+
+def _b08_unique_start(ns, model):
+    """Full valid source-only starting images; attempted raw values stay separate."""
+    prefix = f"Q869-B{ns:02d}"
+    stamp = "2030-01-01T00:00:00Z"
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+
+    def values(kind, slot, **updates):
+        common = dict(id=uid(slot), created_at=stamp, updated_at=stamp, active=True, email=None)
+        if kind == "Resource":
+            base = dict(common, name=f"{prefix}-R{slot}", external_id=None, residence_city=None,
+                coordinator_contact_id=None, resource_class=None, competencies=None, note=None, erp_status=None,
+                erp_active=True, erp_department_description=None, erp_department_code=None, erp_employee_class=None,
+                erp_supervisor_external_id=None, erp_phone=None, erp_branch_code=None, erp_contact_id=None, sort_order=0)
+        elif kind == "AppUser":
+            base = dict(common, display_name=f"{prefix}-U{slot}", issuer=None, subject=None,
+                employee_external_id=None, erp_user_id=None, business_contact_id=None, roles_json="[]")
+        else:
+            require(kind == "BusinessContact", "B08_MODEL")
+            base = dict(common, display_name=f"{prefix}-C{slot}", phone=None, source="LOCAL",
+                external_system=None, external_entity=None, external_id=None, version=1)
+        return dict(base, **updates)
+
+    pairs = {
+        79: (dict(external_id=prefix+"-A"), dict(external_id=prefix+"-B")),
+        80: (dict(issuer=prefix+"-issuer", subject=prefix+"-A"), dict(issuer=prefix+"-issuer", subject=prefix+"-B")),
+        81: (dict(employee_external_id=prefix+"-A"), dict(employee_external_id=prefix+"-B")),
+        82: (dict(business_contact_id=uid(11)), dict(business_contact_id=uid(12))),
+        84: (dict(external_system="RESOURCEPLANNER", external_entity="EMPLOYEE", external_id=prefix+"-A"),
+             dict(external_system="ACUMATICA", external_entity="EMPLOYEE", external_id=prefix+"-A")),
+    }
+    first, distinct = pairs[ns]
+    parents = {uid(slot): _b_identity_row("BusinessContact", values("BusinessContact", slot)) for slot in (11, 12)} if ns == 82 else {}
+    rows = list(parents.values())
+    for slot, changes in ((1, first), (2, distinct), (3, {}), (4, {})):
+        raw = values(model, slot, **changes)
+        refs = [_b_identity_reference("business_contact_id", parents[raw["business_contact_id"]])] if ns == 82 and slot in (1, 2) else []
+        rows.append(_b_identity_row(model, raw, refs))
+    if ns == 79:
+        # Equal employee keys across different physical tables are not a
+        # second Resource row. Keep a legitimate user/contact link control.
+        contact = _b_identity_row("BusinessContact", values("BusinessContact", 11,
+            external_system="RESOURCEPLANNER", external_entity="EMPLOYEE", external_id=first["external_id"]))
+        user = _b_identity_row("AppUser", values("AppUser", 12,
+            employee_external_id=first["external_id"], business_contact_id=uid(11)),
+            [_b_identity_reference("business_contact_id", contact)])
+        rows.extend([contact, user])
+    graph, order, collisions = reconcile_managed_graph(rows)
+    require(not collisions, "B08_MULTIPLICITY")
+
+    def lookup(kind, identity):
+        key = row_key(dict(model=kind, key={"id": identity}))
+        require(key in graph, "UNOWNED_REFERENCE")
+        return graph[key][1]
+
+    for kind, raw, _ in graph.values():
+        validate_model_profile(kind, raw, lookup, scenarios=("B08",))
+    # This is the valid, pre-attempt image only; setup and cleanup are ordered
+    # identity obligations, never executed transitions or permission to mutate.
+    starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+        setup_order=[graph[k][2]["identity"] for k in order],
+        cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+    starting["state_digest"] = digest(starting)
+    attempted = values(model, 9, **first)
+    # Validate ordinary fields and supported references, without inserting the
+    # duplicate into the managed graph or assigning it an owned-row digest.
+    normalize_managed_values(model, attempted)
+    validate_model_profile(model, attempted, lookup, scenarios=("B08",))
+    for column, (parent, target_column, _) in relationship_targets(model).items():
+        if attempted[column] is not None:
+            require(target_column == "id", "B08_UNSUPPORTED_ATTEMPT_REFERENCE")
+            lookup(parent, attempted[column])
+    require(row_key(derived_identity(model, attempted)) not in graph, "B08_ATTEMPT_PRIMARY_KEY_COLLISION")
+    keys = derived_alternate_keys(model, attempted)
+    require(keys == [first], "B08_ATTEMPT_OTHER_UNIQUE_KEYS")
+    exact_conflicts = [(row["identity"], key) for kind, _, row in graph.values() if kind == model
+                       for key in row["alternate_keys"] if key in keys]
+    require(exact_conflicts == [(dict(model=model, key={"id": uid(1)}), first)], "B08_ATTEMPT_CONFLICT_SCOPE")
+    return starting, attempted, first, distinct
+
+
+def compile_b08_unique_case(case_id):
+    require(type(case_id) is str, "B08_UNIQUE_CASE_IDENTITY")
+    spec = next((r for r in b08_unique_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_UNIQUE_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, columns = constraint["model"], constraint["columns"]
+    uid = lambda slot: _b_identity_uuid(ns, slot)
+    prefix = f"Q869-B{ns:02d}"
+    starting, prerequisites, null_slot = None, [], None
+    if ns not in _B08_UNIQUE_GATED:
+        starting, attempted, first, distinct = _b08_unique_start(ns, model)
+        nulls = {column: None for column in columns}
+        completeness = "OIDC_BOTH_PRESENT_OR_BOTH_NULL" if ns == 80 else "EXTERNAL_ID_REQUIRES_SYSTEM_AND_ENTITY" if ns == 84 else "CONTACT_TARGET_EXISTS" if ns == 82 else "DISTINCT_PHYSICAL_RESOURCE_IDS_NOT_CROSS_TABLE_LINKS" if ns == 79 else "OTHER_USER_UNIQUE_KEYS_NULL"
+        references = [{"column": "business_contact_id", "target": "business_contacts.id", "value": uid(11)}] if ns == 82 else []
+    else:
+        first = {columns[0]: None if ns in (86, 88) else prefix+"-A"}
+        distinct = {columns[0]: prefix+"-B"}
+        nulls = {columns[0]: None}
+        attempted = dict(id=uid(9), **first)
+        if ns == 83:
+            attempted.update(issuer=None, subject=None, employee_external_id=None, business_contact_id=None)
+            references = [dict(column="erp_user_id", target="erp_user_directory.user_id", value=first["erp_user_id"])]
+            prerequisites = ["VALID_ERP_DIRECTORY_TARGET_AND_DISTINCT_CONTROL_TARGET", "APPUSER_ERP_USER_ID_MUST_REMAIN_NULL_IN_REVIEWED_PROFILE"]
+            completeness = "VALID_COMPLETE_APPUSER_AND_ERP_FK_REQUIRED_NOT_ADMITTED"
+        else:
+            attempted["project_id"] = uid(11)
+            if model == "ResourceRequirement":
+                attempted.update(origin="AD_HOC", workforce_request_id=None)
+            references = [dict(column="project_id", target="projects.id", value=uid(11))]
+            prerequisites = ["VALID_OWNED_PROJECT_AND_COMPLETE_ORIGINATING_ROW", "ALL_OTHER_REQUIRED_COLUMNS_AND_CONSTRAINTS_VERIFIED",
+                             "EXPLICIT_NONNULL_RUN_SCOPED_LEGACY_IDS_FOR_ORDINARY_FIXTURES"]
+            completeness = "COMPLETE_LEGACY_ROW_AND_RELATIONSHIPS_NOT_ADMITTED"
+        if ns in (86, 88):
+            prerequisites += ["TABLE_WIDE_NULL_SLOT_INSPECTION", "STOP_IF_NULL_SLOT_NOT_AVAILABLE_FOR_OWNED_SETUP",
+                "DISTINGUISH_FIXTURE_AND_NONFIXTURE_OCCUPANCY", "NO_MODIFY_DELETE_RENAME_OR_CLAIM_NONFIXTURE_OCCUPANT",
+                "SEPARATE_FUTURE_NULL_CASE_AUTHORIZATION"]
+    second_null = ns in (86, 88)
+    if second_null:
+        null_slot = dict(entire_table_verification_required=True, pre_setup_null_count=0,
+            post_setup_null_count=1, owned_anchor_primary_key={"id": uid(1)},
+            no_namespace_inference=True, distinguish_fixture_nonfixture=True,
+            if_occupied_or_uncertain="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+            modify_delete_rename_claim_nonfixture=False, separate_authorization_required=True,
+            post_rollback_anchor_unchanged_required=True)
+    control_reference_obligations = []
+    if ns in (82, 83):
+        target = "business_contacts.id" if ns == 82 else "erp_user_directory.user_id"
+        column = columns[0]
+        control_reference_obligations = [dict(control_primary_key={"id": uid(slot)}, column=column,
+            target=target, value=key[column], target_valid_required=True)
+            for slot, key in ((1, first), (2, distinct))]
+    elif ns >= 85:
+        control_reference_obligations = [dict(control_primary_key={"id": uid(slot)}, column="project_id",
+            target="projects.id", value=uid(11), target_valid_required=True) for slot in (1, 2, 3, 4)]
+    controls = dict(anchor=dict(id=uid(1), **first), distinct=dict(id=uid(2), **distinct),
+        null_pair=[dict(id=uid(3), **nulls), dict(id=uid(4), **nulls)],
+        null_pair_expected=dict(mssql="ALLOW" if constraint["mssql_where"] else "REJECT_SECOND_NULL", sqlite="ALLOW"),
+        complete_valid_images=starting is not None, completeness=completeness,
+        required_references=references, control_reference_obligations=control_reference_obligations,
+        prerequisites=prerequisites, null_slot=null_slot, null_pair_separate_from_rejected_transaction=True,
+        relationship_source=None if ns not in (82,83,85,86,87,88) else (
+            dict(file="app/infrastructure/sql/identity_models.py", blob="cfc18df8ea121e832e7156351b2bf423ca3d0c33",
+                target_model_file="app/infrastructure/sql/business_contact_models.py", target_model_blob="f9850b9dd6a9611d391c8a0fcf8ded72304fbe95") if ns==82 else
+            dict(file="app/infrastructure/sql/identity_models.py", blob="cfc18df8ea121e832e7156351b2bf423ca3d0c33",
+                target_model_file="app/infrastructure/sql/erp_user_models.py", target_model_blob="5ea8d35464e39265c5c92a54e52ccb41879af386") if ns==83 else
+            dict(file="app/infrastructure/sql/models.py", blob="a0ec48d43d74cce84fa833df58d25e1f326d6dc3",
+                target_model_file="app/infrastructure/sql/models.py", target_model_blob="a0ec48d43d74cce84fa833df58d25e1f326d6dc3")),
+        ordinary_legacy_null_controls_require_separate_authorization=ns >= 85,
+        cross_table_employee_link_control=None if ns != 79 else dict(resource_id=uid(1),
+            contact_id=uid(11), user_id=uid(12), employee_external_id=first["external_id"]))
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted,
+        complete_values=starting is not None, intended_index=constraint["index"], attempted_primary_key={"id": uid(9)},
+        conflicting_primary_key={"id": uid(1)}, conflicting_key=first, attempts_per_transaction=1,
+        owned=False, executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category="UNIQUE_INDEX", intended_index=constraint["index"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=starting is not None,
+        mssql_rejection_required=True, sqlite_rejection_required=not second_null,
+        actual_engine_index_identity_required=True, wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None,
+        error_number=None, error_message=None, transaction_result=None, commit_allowed=False,
+        rollback_required=True, actual_rollback_verified=False, independent_absence_required=True,
+        absent_attempted_primary_key={"id": uid(9)}, independent_starting_rows_unchanged_required=True,
+        preserved_starting_row_digests=None if starting is None else [r["expected_row_digest"] for r in starting["rows"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table=constraint["table"], attempted_primary_key_absent=True, intended_index_anchor_unchanged=True,
+            complete_conflict_and_incoming_reference_scope_required=True, nonfixture_primary_keys_and_row_digests_unchanged=True,
+            no_nonfixture_mutation_or_claim=True, verify_before_owned_cleanup=True,
+            cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS", physical_ownership=False,
+        deployed_constraint_binding_verified=False, operational_authority=False, resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting, observations=dict(inputs=inputs,
+        input_digest=digest(inputs), expectation=expectation, expectation_digest=digest(expectation),
+        evidence_references=_b08_unique_history(ns)))))
+
+
+def validate_b08_unique_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_UNIQUE_CASE_IDENTITY")
+    expected = compile_b08_unique_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_UNIQUE_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_unique_cases(candidates):
+    require(type(candidates) is list, "B08_UNIQUE_CASE_INVENTORY")
+    keys = [key for key, *_ in _B08_UNIQUE_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_UNIQUE_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_UNIQUE_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_UNIQUE_CASE_INVENTORY")
+    return [validate_b08_unique_case(found[key]) for key in keys]
