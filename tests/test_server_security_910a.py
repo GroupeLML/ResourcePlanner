@@ -3,13 +3,17 @@ from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from functools import partial
+import gc
 import inspect
 import sys
+import warnings
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Timer, get_ident
 from time import monotonic
 import unittest
+from unittest.mock import patch
 
 import anyio
 from fastapi import FastAPI, Request
@@ -23,8 +27,14 @@ from sqlalchemy.pool import QueuePool
 from app.application.security import AuthPrincipal, ROLE_ADMIN, ROLE_TECHNICIAN
 from app.infrastructure.sql import AppUser, Base, SqlAuthSessionRepository
 from app.server.concurrency import BlockingWork
-from app.server.oidc import OidcRuntime, oidc_csrf_guard, oidc_session_auth_resolver
-from app.server.security import install_authorization_middleware, resolve_principal
+from app.server.oidc import (
+    OidcCsrfGuard, OidcRuntime, OidcSessionResolver, oidc_csrf_guard, oidc_session_auth_resolver,
+)
+from app.server.security import (
+    ProducerRegistration, ResultConfigurationError, ResultContractError, ResultPolicy,
+    _ResultHandoff, _csrf_allowed, install_authorization_middleware, resolve_principal,
+    static_auth_resolver,
+)
 
 
 COOKIE = "rp_test_session"
@@ -162,6 +172,12 @@ class Security910ATests(unittest.IsolatedAsyncioTestCase):
         install_authorization_middleware(
             app, resolver, csrf_guard=guard,
             blocking_work=self.policy if staged else None,
+            # All original fixture producers are audited immediate/native forms.
+            # This explicit test composition is not a production default.
+            resolver_registration=ProducerRegistration(resolver, ResultPolicy.STANDARD) if staged else None,
+            csrf_registration=(
+                ProducerRegistration(guard, ResultPolicy.STANDARD) if staged and guard is not None else None
+            ),
         )
 
         @app.get("/health")
@@ -445,14 +461,16 @@ class Security910ATests(unittest.IsolatedAsyncioTestCase):
         def never(request):
             self.fail("cancelled before admission must not invoke resolver")
 
-        task = self.start(resolve_principal(never, self.request(), blocking_work=self.policy))
+        task = self.start(resolve_principal(never, self.request(), blocking_work=self.policy,
+                                   registration=ProducerRegistration(never, ResultPolicy.STANDARD)))
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
 
         async def cancelled_at_admission():
             asyncio.current_task().cancel()
-            return await resolve_principal(never, self.request(), blocking_work=self.policy)
+            return await resolve_principal(never, self.request(), blocking_work=self.policy,
+                                   registration=ProducerRegistration(never, ResultPolicy.STANDARD))
 
         task = self.start(cancelled_at_admission())
         with self.assertRaises(asyncio.CancelledError):
@@ -465,7 +483,8 @@ class Security910ATests(unittest.IsolatedAsyncioTestCase):
             value = body()
             created.append(value)
             return value
-        task = self.start(resolve_principal(delayed, self.request(), blocking_work=self.policy))
+        task = self.start(resolve_principal(delayed, self.request(), blocking_work=self.policy,
+                                   registration=ProducerRegistration(delayed, ResultPolicy.STANDARD)))
         await self.until(hold.entered.is_set)
         task.cancel()
         task.cancel()
@@ -484,7 +503,8 @@ class Security910ATests(unittest.IsolatedAsyncioTestCase):
             created.append(value)
             loop.call_soon_threadsafe(task.cancel)
             return value
-        task = self.start(resolve_principal(handoff, self.request(), blocking_work=self.policy))
+        task = self.start(resolve_principal(handoff, self.request(), blocking_work=self.policy,
+                                   registration=ProducerRegistration(handoff, ResultPolicy.STANDARD)))
         with self.assertRaises(asyncio.CancelledError):
             await task
         await self.until(lambda: self.policy.remaining.security_remaining == 0
@@ -495,7 +515,8 @@ class Security910ATests(unittest.IsolatedAsyncioTestCase):
             value = body()
             created.append(value)
             return value
-        task = self.start(resolve_principal(consumed, self.request(), blocking_work=self.policy))
+        task = self.start(resolve_principal(consumed, self.request(), blocking_work=self.policy,
+                                   registration=ProducerRegistration(consumed, ResultPolicy.STANDARD)))
         await asyncio.wait_for(body_entered.wait(), 2)
         self.assertEqual(self.policy.remaining.security_remaining, 0)
         task.cancel()
@@ -597,3 +618,767 @@ class Security910ATests(unittest.IsolatedAsyncioTestCase):
         await self.recovered()
         client = self.client(self.app())
         self.assertEqual((await asyncio.wait_for(client.get(PATH, headers=PROOF), 2)).status_code, 200)
+
+class OwnedWrapper:
+    """Known producer result; its adapter owns the contained coroutine."""
+
+    def __init__(self, body):
+        self.body = body
+
+    def __await__(self):
+        return (yield from self.body.__await__())
+
+
+class Ownership910AR1Tests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.policy = BlockingWork()
+        self.loop = asyncio.get_running_loop()
+        self.loop_thread = get_ident()
+        self.tasks = []
+        self.holds = []
+
+    async def asyncTearDown(self):
+        for hold in self.holds:
+            hold.close()
+        for task in self.tasks:
+            if not task.done():
+                task.cancel()
+        if self.tasks:
+            await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.policy.close()
+        self.assertTrue((await self.policy.drain(5)).drained)
+
+    def hold(self, count=1):
+        hold = Hold(count)
+        self.holds.append(hold)
+        return hold
+
+    def start(self, awaitable):
+        task = asyncio.create_task(awaitable)
+        self.tasks.append(task)
+        return task
+
+    async def until(self, predicate, timeout=5):
+        deadline = monotonic() + timeout
+        while not predicate():
+            self.assertLess(monotonic(), deadline, "controlled condition did not occur")
+            await asyncio.sleep(0.005)
+
+    def request(self):
+        return Request({"type": "http", "method": "GET", "path": PATH,
+                        "headers": [], "scheme": "http", "server": ("testserver", 80)})
+
+    async def invoke(self, registration, *, guard=False, staged=True, producer=None):
+        operation = producer if producer is not None else registration.producer
+        if guard:
+            return await _csrf_allowed(
+                operation, self.request(), self.policy if staged else None,
+                registration=registration,
+            )
+        return await resolve_principal(
+            operation, self.request(), blocking_work=self.policy if staged else None,
+            registration=registration,
+        )
+
+    def standard(self, operation):
+        return ProducerRegistration(operation, ResultPolicy.STANDARD)
+
+    def owned(self, operation, disposer):
+        return ProducerRegistration(operation, ResultPolicy.OWNED_CUSTOM, OwnedWrapper, disposer)
+
+    def snapshot(self, registration, **expected):
+        snapshot = registration.acknowledgements.snapshot()
+        for key, value in expected.items():
+            self.assertEqual(snapshot[key], value, key)
+        return snapshot
+
+    async def cancel(self, task):
+        task.cancel()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    async def test_r1_wrapped_and_native_abandonment_both_contracts(self):
+        for guard in (False, True):
+            for wrapped in (False, True):
+                with self.subTest(guard=guard, wrapped=wrapped):
+                    hold = self.hold()
+                    created, invoked, entered, disposed = [], [], [], []
+
+                    async def body():
+                        entered.append(get_ident())
+                        return True if guard else principal()
+
+                    def producer(request):
+                        invoked.append(get_ident())
+                        value = body()
+                        created.append(value)
+                        hold.block()
+                        return OwnedWrapper(value) if wrapped else value
+
+                    def dispose(value):
+                        disposed.append(get_ident())
+                        value.body.close()
+
+                    registration = self.owned(producer, dispose) if wrapped else self.standard(producer)
+                    with self.assertRaises(ResultConfigurationError):
+                        await self.invoke(None, guard=guard, producer=producer)
+                    self.assertEqual(invoked, [])
+                    self.assertEqual(self.policy.remaining.security_remaining, 0)
+                    with warnings.catch_warnings(record=True) as observed:
+                        warnings.simplefilter("always", RuntimeWarning)
+                        task = self.start(self.invoke(registration, guard=guard))
+                        await self.until(hold.entered.is_set)
+                        self.assertEqual(inspect.getcoroutinestate(created[0]), inspect.CORO_CREATED)
+                        await self.cancel(task)
+                        self.assertEqual(self.policy.remaining.security_remaining, 1)
+                        self.snapshot(registration, published=0, claimed=0, disposal_attempts=0)
+                        hold.close()
+                        await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                         and registration.acknowledgements.snapshot()["disposed"] == 1)
+                        self.assertEqual(inspect.getcoroutinestate(created[0]), inspect.CORO_CLOSED)
+                        self.assertEqual(len(invoked), 1)
+                        self.assertNotEqual(invoked[0], self.loop_thread)
+                        self.assertEqual(entered, [])
+                        self.assertEqual(disposed, [self.loop_thread] if wrapped else [])
+                        self.snapshot(registration, published=1, pending=0, claimed=0,
+                                      disposal_attempts=1, disposed=1, unresolved=0)
+                        created.clear()
+                        gc.collect()  # Diagnostic warning observation only.
+                        self.assertFalse(any("was never awaited" in str(w.message) for w in observed))
+
+    async def test_r1_owned_consumption_result_error_and_cancel_both_contracts(self):
+        for guard in (False, True):
+            for outcome in ("result", "error", "cancel"):
+                with self.subTest(guard=guard, outcome=outcome):
+                    calls, disposals, created, finalized = [], [], [], []
+                    entered = asyncio.Event()
+                    error = ValueError("controlled body failure")
+                    answer = True if guard else principal()
+
+                    async def body():
+                        calls.append(("body", get_ident(), CONTEXT.get()))
+                        entered.set()
+                        try:
+                            if outcome == "cancel":
+                                await asyncio.Event().wait()
+                            if outcome == "error":
+                                raise error
+                            return answer
+                        finally:
+                            finalized.append(True)
+
+                    def producer(request):
+                        calls.append(("producer", get_ident(), CONTEXT.get()))
+                        value = OwnedWrapper(body())
+                        created.append(value)
+                        return value
+
+                    def dispose(value):
+                        disposals.append(value)
+                        value.body.close()
+
+                    registration = self.owned(producer, dispose)
+                    context = CONTEXT.set("owned-context")
+                    try:
+                        task = self.start(self.invoke(registration, guard=guard))
+                        await asyncio.wait_for(entered.wait(), 2)
+                        self.assertEqual(self.policy.remaining.security_remaining, 0)
+                        if outcome == "cancel":
+                            await self.cancel(task)
+                        elif outcome == "error":
+                            with self.assertRaises(ValueError) as caught:
+                                await task
+                            self.assertIs(caught.exception, error)
+                        else:
+                            self.assertIs(await task, answer)
+                    finally:
+                        CONTEXT.reset(context)
+                    self.assertEqual([x[0] for x in calls], ["producer", "body"])
+                    self.assertNotEqual(calls[0][1], self.loop_thread)
+                    self.assertEqual(calls[1][1], self.loop_thread)
+                    self.assertTrue(all(x[2] == "owned-context" for x in calls))
+                    self.assertEqual(finalized, [True])
+                    self.assertEqual(disposals, [])
+                    self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+                    self.snapshot(registration, published=1, pending=0, claimed=1,
+                                  disposal_attempts=0, disposed=0, unresolved=0)
+
+    async def test_r1_publication_before_claim_private_owner_and_capacity(self):
+        # Pause after actual publication, before worker completion. Cancellation
+        # of the private owner makes delivery fail, not the worker finish.
+        for private in (False, True):
+            hold = self.hold()
+            others = self.hold(3)
+            other_tasks = [self.start(self.policy.run_security(others.block)) for _ in range(3)]
+            await self.until(others.entered.is_set)
+            before_owners = set(self.policy._security._owned)
+            created, disposed, entered = [], [], []
+
+            async def body():
+                entered.append(True)
+                return principal()
+
+            def producer(request):
+                value = OwnedWrapper(body())
+                created.append(value)
+                return value
+
+            def dispose(value):
+                disposed.append((get_ident(), self.policy.remaining.security_remaining))
+                value.body.close()
+
+            registration = self.owned(producer, dispose)
+            original = _ResultHandoff.publish
+
+            def paused(cell, value):
+                original(cell, value)
+                if cell._registration is registration:
+                    hold.block()
+
+            try:
+                with patch.object(_ResultHandoff, "publish", paused):
+                    task = self.start(self.invoke(registration))
+                    await self.until(hold.entered.is_set)
+                    self.snapshot(registration, published=1, pending=1, claimed=0)
+                    self.assertEqual(self.policy.remaining.security_remaining, 4)
+                    if private:
+                        owner, = self.policy._security._owned - before_owners
+                        owner.cancel()
+                        owner.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                    else:
+                        await self.cancel(task)
+                    self.assertEqual(disposed, [(self.loop_thread, 4)])
+                    self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+                    self.assertEqual(entered, [])
+                    self.assertEqual(self.policy.remaining.security_remaining, 4)
+                    self.snapshot(registration, pending=0, claimed=0, disposal_attempts=1, disposed=1)
+                    hold.close()
+                    others.close()
+                    await asyncio.gather(*other_tasks)
+                    await self.until(lambda: self.policy.remaining.security_remaining == 0)
+            finally:
+                hold.close()
+                others.close()
+
+    async def test_r1_anyio_cancellation_and_late_worker_failure(self):
+        for fail in (False, True):
+            hold = self.hold()
+            created, disposed, entered = [], [], []
+
+            async def body():
+                entered.append(True)
+                return True
+
+            def producer(request):
+                if not fail:
+                    created.append(OwnedWrapper(body()))
+                hold.block()
+                if fail:
+                    raise RuntimeError("controlled worker failure")
+                return created[0]
+
+            def dispose(value):
+                disposed.append(get_ident())
+                value.body.close()
+
+            registration = self.owned(producer, dispose)
+            async with anyio.create_task_group() as group:
+                group.start_soon(self.invoke_guard, registration)
+                await self.until(hold.entered.is_set)
+                group.cancel_scope.cancel()
+            self.assertEqual(self.policy.remaining.security_remaining, 1)
+            hold.close()
+            await self.until(lambda: self.policy.remaining.security_remaining == 0)
+            if fail:
+                self.snapshot(registration, published=0, claimed=0, disposal_attempts=0)
+                self.assertEqual(disposed, [])
+            else:
+                await self.until(lambda: registration.acknowledgements.snapshot()["disposed"] == 1)
+                self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+                self.snapshot(registration, pending=0, claimed=0, disposal_attempts=1, disposed=1)
+                self.assertEqual(disposed, [self.loop_thread])
+            self.assertEqual(entered, [])
+
+    async def invoke_guard(self, registration):
+        return await self.invoke(registration, guard=True)
+
+    async def test_r1_native_methods_partial_and_legacy_opaque_compatibility(self):
+        calls = []
+        answer = principal()
+
+        class NativeMethod:
+            async def run(instance, request):
+                calls.append(("native", get_ident(), CONTEXT.get()))
+                return answer
+
+        async def body():
+            calls.append(("body", get_ident(), CONTEXT.get()))
+            return answer
+
+        def wrapper(request, *, marker):
+            calls.append((marker, get_ident(), CONTEXT.get()))
+            return body()
+
+        def opaque(request):
+            calls.append(("legacy", get_ident(), CONTEXT.get()))
+            return OwnedWrapper(body())
+
+        context = CONTEXT.set("placement")
+        try:
+            method = NativeMethod().run
+            self.assertIs(await self.invoke(self.standard(method)), answer)
+            self.assertIs(await self.invoke(self.standard(partial(wrapper, marker="partial"))), answer)
+            self.assertIs(await self.invoke(None, staged=False, producer=opaque), answer)
+            static = static_auth_resolver(answer)
+            self.assertIs(await self.invoke(self.standard(static)), answer)
+        finally:
+            CONTEXT.reset(context)
+        self.assertEqual([x[0] for x in calls], ["native", "partial", "body", "legacy", "body"])
+        self.assertTrue(all(x[2] == "placement" for x in calls))
+        self.assertEqual([x[1] == self.loop_thread for x in calls], [True, False, True, True, True])
+
+    async def test_r1_borrowed_future_and_task_abandonment_and_consumption(self):
+        for task_source in (False, True):
+            for stage in ("preclaim", "claimed", "result", "error", "owner_cancel"):
+                with self.subTest(task_source=task_source, stage=stage):
+                    hold = self.hold() if stage == "preclaim" else None
+                    owner_gate = asyncio.Event()
+                    owner_observations = []
+                    producer_calls = []
+                    failure = LookupError("controlled owner failure")
+                    answer = principal()
+                    fail = stage in {"preclaim", "error"}
+
+                    async def work():
+                        await owner_gate.wait()
+                        if fail:
+                            raise failure
+                        return answer
+
+                    source = self.start(work()) if task_source else self.loop.create_future()
+
+                    def observe(done):
+                        owner_observations.append("cancelled" if done.cancelled() else done.exception())
+
+                    source.add_done_callback(observe)
+
+                    def producer(request):
+                        producer_calls.append(get_ident())
+                        if hold is not None:
+                            hold.block()
+                        return source
+
+                    registration = ProducerRegistration(
+                        producer, ResultPolicy.BORROWED_FUTURE,
+                        external_owner={"source": source, "outcomes": owner_observations},
+                    )
+                    waiter = self.start(self.invoke(registration))
+                    if stage == "preclaim":
+                        await self.until(hold.entered.is_set)
+                        await self.cancel(waiter)
+                        self.assertEqual(self.policy.remaining.security_remaining, 1)
+                        hold.close()
+                        await self.until(lambda: registration.acknowledgements.snapshot()["discarded"] == 1)
+                        self.snapshot(registration, pending=0, claimed=0, disposal_attempts=0)
+                    else:
+                        await self.until(lambda: registration.acknowledgements.snapshot()["claimed"] == 1)
+                        if stage == "claimed":
+                            await self.cancel(waiter)
+                        self.snapshot(registration, pending=0, claimed=1, disposal_attempts=0)
+                    self.assertFalse(source.done())
+                    self.assertFalse(source.cancelled())
+                    if stage == "owner_cancel":
+                        source.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await waiter
+                    elif task_source:
+                        owner_gate.set()
+                    elif fail:
+                        source.set_exception(failure)
+                    else:
+                        source.set_result(answer)
+                    if stage == "result":
+                        self.assertIs(await waiter, answer)
+                    elif stage == "error":
+                        with self.assertRaises(LookupError) as caught:
+                            await waiter
+                        self.assertIs(caught.exception, failure)
+                    await self.until(lambda: len(owner_observations) == 1
+                                     and self.policy.remaining.security_remaining == 0)
+                    self.assertEqual(owner_observations,
+                                     ["cancelled" if stage == "owner_cancel" else failure if fail else None])
+                    self.assertEqual(len(producer_calls), 1)
+                    self.assertNotEqual(producer_calls[0], self.loop_thread)
+
+    async def test_r1_borrowed_wrong_loop_and_legacy_cancellation(self):
+        other_loop = asyncio.new_event_loop()
+        other = other_loop.create_future()
+        try:
+            def producer(request):
+                return other
+            registration = ProducerRegistration(
+                producer, ResultPolicy.BORROWED_FUTURE, external_owner=other,
+            )
+            with self.assertRaises(ResultContractError):
+                await self.invoke(registration)
+            self.snapshot(registration, published=1, pending=0, claimed=0, violations=1, unresolved=1)
+            self.assertFalse(other.done())
+        finally:
+            other.cancel()
+            other_loop.close()
+
+        legacy = self.loop.create_future()
+        entered = asyncio.Event()
+
+        def old_producer(request):
+            entered.set()
+            return legacy
+
+        waiter = self.start(self.invoke(None, staged=False, producer=old_producer))
+        await asyncio.wait_for(entered.wait(), 2)
+        await self.cancel(waiter)
+        self.assertTrue(legacy.cancelled())
+
+    async def test_r1_invalid_registration_precedes_prechecks_and_admission(self):
+        called = []
+
+        def producer(request):
+            called.append(True)
+            return principal()
+
+        async def native(request):
+            called.append(True)
+            return principal()
+
+        async def async_disposer(value):
+            return None
+
+        invalid = (
+            None,
+            ProducerRegistration(producer, "unknown"),
+            self.standard(lambda request: None),
+            ProducerRegistration(producer, ResultPolicy.OWNED_CUSTOM),
+            ProducerRegistration(producer, ResultPolicy.OWNED_CUSTOM, OwnedWrapper, async_disposer),
+            ProducerRegistration(producer, ResultPolicy.OWNED_CUSTOM, asyncio.Future, lambda value: None),
+            ProducerRegistration(producer, ResultPolicy.BORROWED_FUTURE),
+            ProducerRegistration(producer, ResultPolicy.STANDARD, external_owner=object()),
+        )
+        for registration in invalid:
+            with self.assertRaises(ResultConfigurationError):
+                await self.invoke(registration, producer=producer)
+            with self.assertRaises(ResultConfigurationError):
+                install_authorization_middleware(
+                    FastAPI(), producer, blocking_work=self.policy, resolver_registration=registration,
+                )
+        with self.assertRaises(ResultConfigurationError):
+            await self.invoke(ProducerRegistration(native, ResultPolicy.BORROWED_FUTURE, external_owner=object()))
+        resolver = oidc_session_auth_resolver(COOKIE)
+        guard = oidc_csrf_guard(OidcRuntime(client=None, cookie_name=COOKIE, csrf_cookie_name=CSRF))
+        with patch.object(OidcSessionResolver, "session_token", side_effect=AssertionError("precheck ran")):
+            with self.assertRaises(ResultConfigurationError):
+                await resolve_principal(resolver, self.request(), blocking_work=self.policy)
+        with patch.object(OidcCsrfGuard, "precheck", side_effect=AssertionError("precheck ran")):
+            with self.assertRaises(ResultConfigurationError):
+                await _csrf_allowed(guard, self.request(), self.policy)
+        with self.assertRaises(ResultConfigurationError):
+            install_authorization_middleware(
+                FastAPI(), producer, csrf_guard=guard, blocking_work=self.policy,
+                resolver_registration=self.standard(producer),
+            )
+        self.assertEqual(called, [])
+        self.assertEqual(self.policy.remaining.security_remaining, 0)
+
+    async def test_r1_runtime_violations_fail_closed_and_no_inferred_disposal(self):
+        created, entered, protected = [], [], []
+
+        async def body():
+            entered.append(True)
+            return principal()
+
+        def undeclared(request):
+            value = OwnedWrapper(body())
+            created.append(value.body)
+            return value
+
+        def wrong_immediate(request):
+            return 1
+
+        async def nested(request):
+            value = body()
+            created.append(value)
+            return value
+
+        for operation in (undeclared, wrong_immediate, nested):
+            registration = self.standard(operation)
+            app = FastAPI()
+            install_authorization_middleware(
+                app, operation, blocking_work=self.policy, resolver_registration=registration,
+            )
+
+            @app.get(PATH)
+            async def endpoint():
+                protected.append(True)
+                return {}
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://testserver",
+            ) as client:
+                response = await client.get(PATH)
+                self.assertEqual(response.status_code, 500)
+                self.assertNotIn("retry-after", response.headers)
+                self.assertNotIn("set-cookie", response.headers)
+            self.snapshot(registration, violations=1, disposal_attempts=0)
+        self.assertEqual(protected, [])
+        self.assertEqual(entered, [])
+        self.assertTrue(all(inspect.getcoroutinestate(x) == inspect.CORO_CREATED for x in created))
+        for value in created:
+            value.close()
+
+        async def suspended_body():
+            await asyncio.sleep(0)
+            return principal()
+
+        suspended = suspended_body()
+        suspended.send(None)
+        self.assertEqual(inspect.getcoroutinestate(suspended), inspect.CORO_SUSPENDED)
+        try:
+            def invalid_native(request):
+                return suspended
+            registration = self.standard(invalid_native)
+            with self.assertRaises(ResultContractError):
+                await self.invoke(registration)
+            self.snapshot(registration, violations=1, claimed=0, disposal_attempts=0)
+            self.assertEqual(inspect.getcoroutinestate(suspended), inspect.CORO_SUSPENDED)
+        finally:
+            suspended.close()
+
+        async def authorized(request):
+            return principal()
+
+        app = FastAPI()
+        guard_registration = self.standard(wrong_immediate)
+        install_authorization_middleware(
+            app, authorized, csrf_guard=wrong_immediate, blocking_work=self.policy,
+            resolver_registration=self.standard(authorized), csrf_registration=guard_registration,
+        )
+
+        @app.post(MUTATE)
+        async def forbidden():
+            protected.append(True)
+            return {}
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(MUTATE)
+            self.assertEqual(response.status_code, 500)
+            self.assertNotIn("retry-after", response.headers)
+            self.assertNotIn("set-cookie", response.headers)
+        self.snapshot(guard_registration, violations=1, disposal_attempts=0)
+        self.assertEqual(protected, [])
+
+    async def test_r1_disposer_failures_preserve_cancellation_and_unresolved(self):
+        for failure in ("raise", "return"):
+            for early in (False, True):
+                hold = self.hold()
+                created, attempts = [], []
+
+                async def body():
+                    self.fail("abandoned owned body executed")
+
+                def producer(request):
+                    value = OwnedWrapper(body())
+                    created.append(value)
+                    if not early:
+                        hold.block()
+                    return value
+
+                def disposer(value):
+                    attempts.append(get_ident())
+                    if failure == "raise":
+                        raise RuntimeError("controlled disposer failure")
+                    return False
+
+                registration = self.owned(producer, disposer)
+                original = _ResultHandoff.publish
+
+                def paused(cell, value):
+                    original(cell, value)
+                    if early and cell._registration is registration:
+                        hold.block()
+
+                with patch.object(_ResultHandoff, "publish", paused):
+                    waiter = self.start(self.invoke(registration))
+                    await self.until(hold.entered.is_set)
+                    waiter.cancel("original cancellation")
+                    with self.assertRaises(asyncio.CancelledError) as cancelled:
+                        await waiter
+                    self.assertEqual(cancelled.exception.args, ("original cancellation",))
+                    if early:
+                        self.snapshot(registration, pending=0, disposal_failures=1, unresolved=1)
+                    hold.close()
+                    await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                     and registration.acknowledgements.snapshot()["unresolved"] == 1)
+                self.snapshot(registration, pending=0, claimed=0, disposal_attempts=1,
+                              disposed=0, disposal_failures=1, unresolved=1)
+                self.assertEqual(attempts, [self.loop_thread])
+                self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CREATED)
+                created[0].body.close()  # Diagnostic producer-fixture cleanup only.
+
+    async def test_r1_closing_drain_and_delayed_or_rejected_acknowledgement(self):
+        for reject in (False, True):
+            policy = BlockingWork()
+            hold = self.hold()
+            callbacks, created, attempts, entered = [], [], [], []
+
+            async def body():
+                entered.append(True)
+                return principal()
+
+            def producer(request):
+                value = OwnedWrapper(body())
+                created.append(value)
+                hold.block()
+                return value
+
+            def dispose(value):
+                attempts.append(get_ident())
+                value.body.close()
+
+            registration = self.owned(producer, dispose)
+            real_schedule = self.loop.call_soon_threadsafe
+
+            def schedule(callback, *args, **kwargs):
+                if type(getattr(callback, "__self__", None)) is _ResultHandoff:
+                    if reject:
+                        raise RuntimeError("controlled delivery rejection")
+                    callbacks.append((callback, args))
+                    return None
+                return real_schedule(callback, *args, **kwargs)
+
+            with patch.object(self.loop, "call_soon_threadsafe", schedule):
+                waiter = self.start(resolve_principal(
+                    producer, self.request(), blocking_work=policy, registration=registration,
+                ))
+                await self.until(hold.entered.is_set)
+                policy.close()
+                await self.cancel(waiter)
+                self.assertEqual((await policy.drain(0.01)).security_remaining, 1)
+                hold.close()
+                self.assertTrue((await policy.drain(5)).drained)
+                self.assertEqual(attempts, [])
+                self.assertEqual(entered, [])
+                self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CREATED)
+                if reject:
+                    self.snapshot(registration, pending=0, scheduling_failures=1, unresolved=1,
+                                  disposed=0, disposal_attempts=0, scheduled=0)
+                    created[0].body.close()
+                else:
+                    self.snapshot(registration, pending=1, scheduled=1, disposed=0, disposal_attempts=0)
+                    self.assertEqual(len(callbacks), 1)
+                    callback, args = callbacks[0]
+                    callback(*args)
+                    callback(*args)
+                    self.assertEqual(attempts, [self.loop_thread])
+                    self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+                    self.snapshot(registration, pending=0, claimed=0, disposal_attempts=1, disposed=1)
+                self.assertEqual(policy.remaining.security_remaining, 0)
+
+    async def test_r1_failed_entry_before_claim_preserves_original_error(self):
+        for published in (False, True):
+            created, entered = [], []
+            failure = LookupError("controlled publication failure")
+
+            async def native(request):
+                entered.append(True)
+                return principal()
+
+            registration = self.standard(native)
+            publish = _ResultHandoff.publish
+
+            def fail(cell, value):
+                created.append(value)
+                if published:
+                    publish(cell, value)
+                raise failure
+
+            with patch.object(_ResultHandoff, "publish", fail):
+                with self.assertRaises(LookupError) as caught:
+                    await self.invoke(registration)
+            self.assertIs(caught.exception, failure)
+            self.assertEqual(entered, [])
+            self.assertEqual(inspect.getcoroutinestate(created[0]), inspect.CORO_CLOSED)
+            self.snapshot(registration, published=int(published), pending=0, claimed=0,
+                          disposal_attempts=1, disposed=1, unresolved=0)
+            self.assertEqual(self.policy.remaining.security_remaining, 0)
+
+        created, disposed = [], []
+
+        async def body():
+            self.fail("unclaimed owned body must not execute")
+
+        def producer(request):
+            wrapped = OwnedWrapper(body())
+            created.append(wrapped)
+            return wrapped
+
+        def dispose(value):
+            disposed.append(get_ident())
+            value.body.close()
+
+        registration = self.owned(producer, dispose)
+        failure = LookupError("controlled claim failure")
+        with patch.object(_ResultHandoff, "claim", side_effect=failure):
+            with self.assertRaises(LookupError) as caught:
+                await self.invoke(registration)
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(disposed, [self.loop_thread])
+        self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+        self.snapshot(registration, published=1, pending=0, claimed=0,
+                      disposal_attempts=1, disposed=1, unresolved=0)
+        self.assertEqual(self.policy.remaining.security_remaining, 0)
+
+    async def test_r1_all_policies_immediate_and_borrowed_guard(self):
+        for guard in (False, True):
+            answer = False if guard else None
+            calls = []
+
+            def immediate(request):
+                calls.append(get_ident())
+                return answer
+
+            def dispose(value):
+                self.fail("immediate result must not be disposed")
+
+            for registration in (
+                self.standard(immediate), self.owned(immediate, dispose),
+                ProducerRegistration(immediate, ResultPolicy.BORROWED_FUTURE, external_owner=object()),
+            ):
+                self.assertIs(await self.invoke(registration, guard=guard), answer)
+                self.snapshot(registration, published=1, claimed=1, pending=0, disposal_attempts=0)
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(all(thread != self.loop_thread for thread in calls))
+
+        source = self.loop.create_future()
+        outcomes = []
+        owner = {"source": source, "outcomes": outcomes}
+        source.add_done_callback(lambda future: outcomes.append(future.result()))
+
+        def guard_producer(request):
+            return source
+
+        registration = ProducerRegistration(guard_producer, ResultPolicy.BORROWED_FUTURE,
+                                            external_owner=owner)
+        waiter = self.start(self.invoke(registration, guard=True))
+        await self.until(lambda: registration.acknowledgements.snapshot()["claimed"] == 1)
+        await self.cancel(waiter)
+        self.assertFalse(source.done())
+        source.set_result(False)
+        self.assertIs(await self.invoke(registration, guard=True), False)
+        await self.until(lambda: outcomes == [False])
+        self.snapshot(registration, published=2, claimed=2, pending=0, disposal_attempts=0)

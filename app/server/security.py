@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from enum import Enum
 import inspect
 from threading import Lock
-from types import FunctionType, MethodType
+from types import CoroutineType, FunctionType, GeneratorType, MethodType
 from typing import Any, TypeVar
+
+import anyio
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -244,65 +248,325 @@ def static_auth_resolver(principal: AuthPrincipal | None) -> AuthResolver:
 T = TypeVar("T")
 
 
+class ResultPolicy(Enum):
+    STANDARD = "standard"
+    OWNED_CUSTOM = "owned_custom"
+    BORROWED_FUTURE = "borrowed_future"
+
+
+class ResultConfigurationError(ValueError):
+    """Invalid bounded producer registration, before execution."""
+
+
+class ResultContractError(RuntimeError):
+    """A registered producer violated its declared result contract."""
+
+
+class ResultAcknowledgements:
+    """Fixed-cardinality observations; no result, identity or exception retention.
+
+    A nonzero pending count means publication without disposition acknowledgement.
+    Unresolved is cumulative: a failed disposition is not successful recovery.
+    Future composition must observe these separately from BlockingWork.drain().
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._counts = dict(
+            published=0, pending=0, claimed=0, discarded=0, scheduled=0,
+            disposal_attempts=0, disposed=0, disposal_failures=0,
+            scheduling_failures=0, violations=0, unresolved=0,
+        )
+
+    def _change(self, **deltas: int) -> None:
+        with self._lock:
+            for name, delta in deltas.items():
+                self._counts[name] += delta
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return self._counts.copy()
+
+
+@dataclass(frozen=True, slots=True)
+class ProducerRegistration:
+    """Audited binding; declarations are guarantees, not ownership discovery.
+
+    STANDARD transfers fresh exclusive native coroutines only. OWNED_CUSTOM
+    declares the exact custom result type and a synchronous nonexecuting,
+    loop-affine disposer. BORROWED_FUTURE declares an external owner who
+    retains and observes its independently bounded serving-loop Future/Task.
+    Producers retain responsibility for construction/pre-publication failures.
+    """
+
+    producer: Callable[..., Any] = field(repr=False)
+    policy: ResultPolicy
+    owned_type: type | None = field(default=None, repr=False)
+    disposer: Callable[[Any], None] | None = field(default=None, repr=False)
+    external_owner: object | None = field(default=None, repr=False)
+    acknowledgements: ResultAcknowledgements = field(
+        default_factory=ResultAcknowledgements, init=False, repr=False, compare=False,
+    )
+
+
 def _native_async_function(operation: Callable[..., Any]) -> bool:
-    # Inspect only an actual Python function's code (or actual bound method).
-    # A marked sync function, wrapper, partial or arbitrary callable is not
-    # proof that invoking it on the serving loop cannot run synchronous SQL.
+    # Only actual Python functions/methods prove safe native invocation.
+    # Marked sync functions, partials and arbitrary callable objects are workers.
     function = operation.__func__ if type(operation) is MethodType else operation
     return type(function) is FunctionType and bool(function.__code__.co_flags & inspect.CO_COROUTINE)
+
+
+def _validate_registration(
+    operation: Callable[..., Any], registration: ProducerRegistration | None,
+) -> ProducerRegistration:
+    if (
+        type(registration) is not ProducerRegistration
+        or registration.producer is not operation
+        or not callable(operation)
+        or type(registration.policy) is not ResultPolicy
+    ):
+        raise ResultConfigurationError("invalid bounded authentication producer registration")
+    policy = registration.policy
+    owned_type = registration.owned_type
+    disposer = registration.disposer
+    owner = registration.external_owner
+    valid = False
+    if policy is ResultPolicy.STANDARD:
+        valid = owned_type is None and disposer is None and owner is None
+    elif policy is ResultPolicy.OWNED_CUSTOM:
+        valid = (
+            isinstance(owned_type, type)
+            and not issubclass(owned_type, (CoroutineType, asyncio.Future))
+            and (issubclass(owned_type, Awaitable) or owned_type is GeneratorType)
+            and callable(disposer)
+            and not inspect.iscoroutinefunction(disposer)
+            and not inspect.iscoroutinefunction(type(disposer).__call__)
+            and owner is None
+        )
+    elif policy is ResultPolicy.BORROWED_FUTURE:
+        valid = owned_type is None and disposer is None and owner is not None
+    if not valid or (_native_async_function(operation) and policy is not ResultPolicy.STANDARD):
+        raise ResultConfigurationError("incompatible bounded authentication result policy")
+    return registration
+
+
+def _immediate(value: Any, expected: type) -> bool:
+    if expected is bool:
+        return type(value) is bool
+    return value is None or isinstance(value, AuthPrincipal)
+
+
+def _violation(registration: ProducerRegistration) -> ResultContractError:
+    registration.acknowledgements._change(violations=1)
+    return ResultContractError("bounded authentication result contract violation")
+
+
+def _result_kind(value: Any, registration: ProducerRegistration, expected: type) -> str:
+    if _immediate(value, expected):
+        return "immediate"
+    if (
+        registration.policy is ResultPolicy.STANDARD
+        and inspect.iscoroutine(value)
+        and inspect.getcoroutinestate(value) == inspect.CORO_CREATED
+    ):
+        return "native"
+    if (
+        registration.policy is ResultPolicy.OWNED_CUSTOM
+        and type(value) is registration.owned_type
+        and inspect.isawaitable(value)
+    ):
+        return "custom"
+    if registration.policy is ResultPolicy.BORROWED_FUTURE and isinstance(value, asyncio.Future):
+        # The worker only carries the reference. Loop affinity is checked
+        # on the serving loop before claim; external ownership is declared.
+        return "borrowed"
+    # Invalid forms are the producer's responsibility; no inferred disposal.
+    raise _violation(registration)
+
+
+class _ResultHandoff:
+    """One publication, one atomic claim OR abandonment disposition."""
+
+    def __init__(self, registration: ProducerRegistration, expected: type) -> None:
+        self._registration = registration
+        self._expected = expected
+        self._loop = asyncio.get_running_loop()
+        self._lock = Lock()
+        self._state = "empty"
+        self._abandoned = False
+        self._value: Any = None
+        self._kind = ""
+
+    @property
+    def _observations(self) -> ResultAcknowledgements:
+        return self._registration.acknowledgements
+
+    def publish(self, value: Any) -> None:
+        # Validate before transferring custody. The producer owns unsupported
+        # forms and any resource it concealed; do not speculatively dispose.
+        kind = _result_kind(value, self._registration, self._expected)
+        with self._lock:
+            if self._state != "empty":
+                raise _violation(self._registration)
+            self._value, self._kind = value, kind
+            self._state = "pending"
+            self._observations._change(published=1, pending=1)
+            abandoned = self._abandoned
+        if abandoned:
+            # A successful enqueue is NOT a disposal acknowledgement.
+            try:
+                self._loop.call_soon_threadsafe(self._dispose)
+            except BaseException:
+                with self._lock:
+                    if self._state == "pending":
+                        self._state = "unresolved"
+                        self._observations._change(pending=-1, scheduling_failures=1, unresolved=1)
+                # Loop-affine cleanup cannot be improvised in this worker.
+            else:
+                self._observations._change(scheduled=1)
+
+    def abandon(self) -> None:
+        # Called on the serving loop when delivery fails/caller leaves.
+        with self._lock:
+            self._abandoned = True
+            pending = self._state == "pending"
+        if pending:
+            self._dispose()
+
+    def abandon_native_entry(self, value: Any) -> None:
+        # A native async invocation creates its own exclusive coroutine on
+        # this loop. If entry fails before publication, this caller still owns
+        # that coroutine. After publication the normal cell owns disposition.
+        with self._lock:
+            unpublished = self._state == "empty"
+            if unpublished:
+                self._state = "disposing"
+        if not unpublished:
+            self.abandon()
+            return
+        self._dispose_owned(value, "native", pending_delta=0)
+
+    def claim(self) -> tuple[str, Any]:
+        with self._lock:
+            if self._state != "pending" or self._abandoned:
+                raise _violation(self._registration)
+            value, kind = self._value, self._kind
+            if (
+                (kind == "native" and inspect.getcoroutinestate(value) != inspect.CORO_CREATED)
+                or (kind == "borrowed" and asyncio.Future.get_loop(value) is not self._loop)
+            ):
+                self._state = "unresolved"
+                self._value = None
+                self._observations._change(pending=-1, unresolved=1)
+                raise _violation(self._registration)
+            self._state = "claimed"
+            self._value = None
+            self._observations._change(pending=-1, claimed=1)
+            return kind, value
+
+    def _dispose(self) -> None:
+        # Only the serving loop executes disposal; the lock arbitrates custody,
+        # not user code. Do not hold it while invoking the declared operation.
+        with self._lock:
+            if self._state != "pending" or not self._abandoned:
+                return
+            self._state = "disposing"
+            value, kind = self._value, self._kind
+        if kind in {"immediate", "borrowed"}:
+            self._observations._change(pending=-1, discarded=1)
+            with self._lock:
+                self._state = "discarded"
+                self._value = None
+        else:
+            self._dispose_owned(value, kind, pending_delta=-1)
+
+    def _dispose_owned(self, value: Any, kind: str, *, pending_delta: int) -> None:
+        if kind == "native" and (
+            not inspect.iscoroutine(value) or inspect.getcoroutinestate(value) != inspect.CORO_CREATED
+        ):
+            # A producer broke exclusivity; never close a started coroutine.
+            self._observations._change(pending=pending_delta, violations=1, unresolved=1)
+            state = "unresolved"
+        else:
+            self._observations._change(disposal_attempts=1)
+            try:
+                if kind == "native":
+                    outcome = value.close()
+                else:
+                    outcome = self._registration.disposer(value)
+                if outcome is not None:
+                    raise ResultContractError("authentication disposer must return None")
+            except BaseException:
+                # Preserve the requester's original exception/cancellation.
+                # No exception text, retry, detached task or inferred success.
+                self._observations._change(pending=pending_delta, disposal_failures=1, unresolved=1)
+                state = "unresolved"
+            else:
+                self._observations._change(pending=pending_delta, disposed=1)
+                state = "disposed"
+        with self._lock:
+            self._state = state
+            self._value = None
+
+
+async def _run_registered(
+    registration: ProducerRegistration,
+    operation: Callable[[], Any],
+    blocking_work: BlockingWork,
+    expected: type,
+    *,
+    native_async: bool = False,
+) -> Any:
+    handoff = _ResultHandoff(registration, expected)
+    if native_async:
+        # Native invocation creates and claims on this loop without suspension
+        # between publication and consumption. Observe pre-entry cancellation.
+        await anyio.lowlevel.checkpoint()
+        created = operation()
+        try:
+            handoff.publish(created)
+            kind, value = handoff.claim()
+        except BaseException:
+            handoff.abandon_native_entry(created)
+            raise
+    else:
+        def invoke() -> None:
+            handoff.publish(operation())
+
+        try:
+            await blocking_work.run_security(invoke)
+            kind, value = handoff.claim()
+        except BaseException:
+            handoff.abandon()
+            raise
+    # No suspension between claim and entering the legitimate await. Only an
+    # actual registered borrowed Future/Task is shielded, never opaque work.
+    if kind == "borrowed":
+        value = await asyncio.shield(value)
+    elif kind in {"native", "custom"}:
+        value = await value
+    if not _immediate(value, expected):
+        raise _violation(registration)
+    return value
 
 
 async def _invoke(
     operation: Callable[[Request], T | Awaitable[T]],
     request: Request,
     blocking_work: BlockingWork | None,
+    *,
+    registration: ProducerRegistration | None = None,
+    expected: type = AuthPrincipal,
 ) -> T:
-    if blocking_work is None or _native_async_function(operation):
-        # None is the explicit, temporary pre-910A.3 composition boundary.
-        # No retry or fallback to this path after rejected admission.
+    if blocking_work is None:
+        # Explicit temporary pre-910A.3 compatibility boundary only.
         result = operation(request)
-    else:
-        # A sync callable may return a coroutine. Its invocation belongs to
-        # the worker, but its asynchronous body belongs to the serving loop.
-        # If the requester disappears before the handoff, close an unclaimed
-        # native coroutine on that loop rather than leaving it unawaited.
-        loop = asyncio.get_running_loop()
-        lock = Lock()
-        abandoned = False
-        pending = None
-
-        def invoke():
-            nonlocal pending
-            value = operation(request)
-            if inspect.iscoroutine(value):
-                with lock:
-                    if abandoned:
-                        loop.call_soon_threadsafe(lambda: value.close())
-                    else:
-                        pending = value
-            return value
-
-        try:
-            result = await blocking_work.run_security(invoke)
-        except BaseException:
-            # Failure before ownership transfers to the requester. Exactly one
-            # side takes responsibility for an unstarted native coroutine.
-            with lock:
-                abandoned = True
-                unclaimed = pending
-                pending = None
-            if unclaimed is not None:
-                unclaimed.close()
-            raise
-        else:
-            # No suspension between the successful handoff and claiming it.
-            # Cancellation of the async body is now ordinary await cancellation.
-            with lock:
-                pending = None
-
-    if inspect.isawaitable(result):
-        return await result
-    return result
+        return await result if inspect.isawaitable(result) else result
+    registration = _validate_registration(operation, registration)
+    return await _run_registered(
+        registration, lambda: operation(request), blocking_work, expected,
+        native_async=_native_async_function(operation),
+    )
 
 
 async def resolve_principal(
@@ -310,31 +574,39 @@ async def resolve_principal(
     request: Request,
     *,
     blocking_work: BlockingWork | None = None,
+    registration: ProducerRegistration | None = None,
 ) -> AuthPrincipal | None:
     if blocking_work is not None:
+        registration = _validate_registration(resolver, registration)
         # Only the exact known OIDC implementation owns this precheck.
-        # Arbitrary custom resolvers remain authoritative, even without a cookie.
         from .oidc import OidcSessionResolver
 
         if type(resolver) is OidcSessionResolver and not resolver.session_token(request):
             return None
-    return await _invoke(resolver, request, blocking_work)
+    return await _invoke(resolver, request, blocking_work, registration=registration)
 
 
 async def _csrf_allowed(
     guard: CsrfGuard,
     request: Request,
     blocking_work: BlockingWork | None = None,
+    *,
+    registration: ProducerRegistration | None = None,
 ) -> bool:
     if blocking_work is not None:
+        registration = _validate_registration(guard, registration)
         from .oidc import OidcCsrfGuard
 
         if type(guard) is OidcCsrfGuard:
             proof = guard.precheck(request)
             if proof is None:
                 return False
-            return await blocking_work.run_security(lambda: guard.validate_proof(request, proof))
-    return bool(await _invoke(guard, request, blocking_work))
+            return await _run_registered(
+                registration, lambda: guard.validate_proof(request, proof), blocking_work, bool,
+            )
+    return bool(await _invoke(
+        guard, request, blocking_work, registration=registration, expected=bool,
+    ))
 
 
 def is_auth_infrastructure_unavailable(exc: Exception) -> bool:
@@ -363,7 +635,16 @@ def install_authorization_middleware(
     *,
     csrf_guard: CsrfGuard | None = None,
     blocking_work: BlockingWork | None = None,
+    resolver_registration: ProducerRegistration | None = None,
+    csrf_registration: ProducerRegistration | None = None,
 ) -> None:
+    if blocking_work is not None:
+        _validate_registration(resolver, resolver_registration)
+        if csrf_guard is not None:
+            _validate_registration(csrf_guard, csrf_registration)
+        elif csrf_registration is not None:
+            raise ResultConfigurationError("CSRF registration without guard")
+
     @app.middleware("http")
     async def authorize(request: Request, call_next):
         path = request.url.path
@@ -374,7 +655,10 @@ def install_authorization_middleware(
 
         with performance_phase("auth"):
             try:
-                principal = await resolve_principal(resolver, request, blocking_work=blocking_work)
+                principal = await resolve_principal(
+                    resolver, request, blocking_work=blocking_work,
+                    registration=resolver_registration,
+                )
             except (AdmissionRejected, PoolTimeoutError, DisconnectionError, DBAPIError) as exc:
                 if blocking_work is None or not is_auth_infrastructure_unavailable(exc):
                     raise
@@ -408,7 +692,9 @@ def install_authorization_middleware(
                 and request.method.upper() in _UNSAFE_METHODS
             ):
                 try:
-                    allowed = await _csrf_allowed(csrf_guard, request, blocking_work)
+                    allowed = await _csrf_allowed(
+                        csrf_guard, request, blocking_work, registration=csrf_registration,
+                    )
                 except (AdmissionRejected, PoolTimeoutError, DisconnectionError, DBAPIError) as exc:
                     if blocking_work is None or not is_auth_infrastructure_unavailable(exc):
                         raise
