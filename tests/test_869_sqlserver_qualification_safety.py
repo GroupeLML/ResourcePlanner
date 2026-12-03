@@ -8255,6 +8255,313 @@ class B08CoManagerScenarioTests(unittest.TestCase):
                 for value in new_keys:
                     self.assertNotIn(json.dumps(value).encode("ascii"),previous)
 
+# C1b.2a-V2b.2b.4c.1: independently fixed TaskCatalogEntry expectations.
+class B08TaskScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (121,"TASK-CATALOG-PK","PRIMARY_KEY","pk_task_catalog_items",("id",),None,None,101,471,6,6,6),
+        (122,"TASK-CATALOG-PROJECT-CODE","UNIQUE_CONSTRAINT","uq_task_catalog_items_project_code",("project_number","task_code"),None,None,80,472,9,10,10),
+        (123,"TASK-CATALOG-ERP-TASK-ID","UNIQUE_INDEX","ux_task_catalog_items_erp_task_id_not_null",("erp_task_id",),None,"erp_task_id IS NOT NULL",92,487,0,0,0),
+        (124,"TASK-CATALOG-OPERATIONAL-CONTACT-FK","FOREIGN_KEY","fk_task_catalog_items_operational_responsible_contact_id_business_contacts",("operational_responsible_contact_id",),"business_contacts.id",None,117,470,7,8,9),
+        (125,"TASK-CATALOG-COORDINATOR-CONTACT-FK","FOREIGN_KEY","fk_task_catalog_items_coordinator_contact_id_business_contacts",("coordinator_contact_id",),"business_contacts.id",None,120,469,7,8,9),
+        (126,"TASK-CATALOG-PREFERRED-RESOURCE-FK","FOREIGN_KEY","fk_task_catalog_items_preferred_resource_id_resources",("preferred_resource_id",),"resources.id",None,149,71,7,8,9),
+        (127,"TASK-CATALOG-PREFERRED-RESOURCE-VERSION","CHECK","ck_task_catalog_items_preferred_resource_version_positive",("preferred_resource_version",),None,"preferred_resource_version >= 1",76,78,7,8,8),
+    )
+    FKS = {"operational_responsible_contact_id":("BusinessContact","id","PHYSICAL"),
+           "coordinator_contact_id":("BusinessContact","id","PHYSICAL"),
+           "preferred_resource_id":("Resource","id","PHYSICAL")}
+    LOGICAL = {"project_number":("Project","number","LOGICAL"),
+               "resource_class_code":("ResourceClassConfig","code","LOGICAL")}
+    NONNULL = {"id","project_number","task_code","label","status","active","preferred_resource_version","created_at","updated_at"}
+    NULLABLE = set("billing_rule allocation_rule completion_percent erp_created_at branch approver_name operational_responsible_contact_id coordinator_contact_id cv_enabled time_entry_enabled expenses_enabled erp_task_id account_group cost_code inventory_id budget_amount_cad budget_actual_cad erp_budget_last_success_at budget_diagnostic workforce_eligible resource_class_code average_hourly_cost_cad budget_hours workforce_diagnostics preferred_resource_id".split())
+    BASELINE="migrations/versions/0001_v2_production_baseline.py"
+    PREFERRED="migrations/versions/0017_task_preferred_resource.py"
+    FRESHNESS="migrations/versions/0016_task_erp_budget_freshness.py"
+    SOURCES={"app/infrastructure/sql/models.py":"a0ec48d43d74cce84fa833df58d25e1f326d6dc3",
+        "app/infrastructure/sql/base.py":"ca47b1c1702451b7518129860f41aaabd086f772",
+        "app/infrastructure/sql/business_contact_models.py":"f9850b9dd6a9611d391c8a0fcf8ded72304fbe95",
+        "app/infrastructure/sql/resource_class_models.py":"17c94f458f3e8a3e8722de41f1ba500789e0b86b",
+        "migrations/env.py":"a06a207535a58bf0fbc990e3b6157562685017aa",
+        BASELINE:"3c025e52863cb28c0a3f232f39f4ede4c12f0953",
+        PREFERRED:"e0a994d7905dc0a8bbadf61a6b54eee423bb1e7b",
+        FRESHNESS:"9a4e279e84bb0055e04befb5fc75e7dd9b93973f"}
+
+    @staticmethod
+    def uid(ns, slot):
+        return f"8694b000-0000-4000-8000-{ns:03d}{slot:09d}"
+
+    @staticmethod
+    def blob(raw):
+        import hashlib
+        return hashlib.sha1(f"blob {len(raw)}\0".encode("ascii")+raw).hexdigest()
+
+    @staticmethod
+    def digest(value):
+        import hashlib
+        return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")).hexdigest()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys=["B08-"+row[1] for row in cls.MATRIX]
+        cls.records=[s.compile_b08_task_case(key) for key in cls.keys]
+        cls.by_ns={r["namespace"]:r for r in cls.records}
+
+    def test_v2b2b4c1_inventory_sources_and_history(self):
+        self.assertEqual([r["case_id"] for r in s.b08_task_case_specification()],self.keys)
+        self.assertEqual([r["case_id"] for r in s.validate_b08_task_cases(list(reversed(self.records)))],self.keys)
+        for r,(ns,_,cat,name,cols,target,pred,line,ml,*_) in zip(self.records,self.MATRIX):
+            c=r["constraint"]; source=c["source"]; mig=self.PREFERRED if ns>=126 else self.BASELINE
+            self.assertEqual((r["namespace"],r["scenario"],r["sequence"],r["obligation_source"]),(ns,"B08",["S","REJECT","ROLLBACK","V"],"RUNBOOK_B08"))
+            self.assertEqual((c["model"],c["table"],c["category"],c["name"],c["columns"],c["target"],c["predicate"]),("TaskCatalogEntry","task_catalog_items",cat,name,list(cols),target,pred))
+            self.assertEqual(source["orm"],dict(file="app/infrastructure/sql/models.py",blob=self.SOURCES["app/infrastructure/sql/models.py"],line=line))
+            self.assertEqual(source["migration"],dict(file=mig,blob=self.SOURCES[mig],line=ml,mssql_name_finalized=ns not in (122,123),mssql_rendered_constraint_name=name,mssql_rendering_authority="OFFLINE_MIGRATION_DDL",environment=dict(file="migrations/env.py",blob=self.SOURCES["migrations/env.py"],line=23)))
+            self.assertEqual([(x["file"],x["blob"],x["line"]) for x in source["row_shape"]],[(self.BASELINE,self.SOURCES[self.BASELINE],437),(self.FRESHNESS,self.SOURCES[self.FRESHNESS],19),(self.PREFERRED,self.SOURCES[self.PREFERRED],57)])
+            self.assertEqual({k:(v["model"],v["target_column"],v["kind"]) for k,v in source["logical_targets"].items()},self.LOGICAL)
+            if target:
+                file="app/infrastructure/sql/business_contact_models.py" if ns<126 else "app/infrastructure/sql/models.py"
+                self.assertEqual(source["target"],dict(file=file,blob=self.SOURCES[file],line=46 if ns<126 else 268))
+            else:
+                self.assertNotIn("target",source)
+            self.assertEqual(r["evidence_class"],"PROFILE_GATED" if ns==123 else "SCHEMA_COMPATIBLE_SYNTHETIC")
+            self.assertEqual((r["fixture"],r["tier"],r["disposition"],r["physical_status"]),(None,None,"BLOCKED","NOT_RUN"))
+            hist=r["observations"]["evidence_references"]
+            self.assertEqual([h["test_method"] for h in hist],["test_r1a_07_actual_orm_metadata_inventory","test_c1a_task_catalogue_full_plan","test_r1a_10_composite_and_logical_parent_views"])
+            for h in hist:
+                self.assertEqual((h["test_class"],h["source_blob"],h["correspondence"],h["exact_case_executed"]),("QualificationSafetyTests","ef82ffe18573c26c52859eda39c11152c393d022","ANALOGOUS_BEHAVIOR_ONLY",False))
+                self.assertEqual({k:v for k,v in h["execution"].items() if k!="environment"},dict(source_head="47f5b3e6f7d30be49645c5bf3453eb063908f860",workflow_number=3322,run_id=47137948977,job_id=144365272515,attempt=1,outcome="PASS"))
+
+    def test_v2b2b4c1_namespace_and_key_accounting(self):
+        seen=set()
+        for ns in range(121,128):
+            for slot in range(1,101):
+                value=s._b08_task_uuid(ns,slot)
+                self.assertEqual(value,self.uid(ns,slot)); self.assertNotIn(value,seen); seen.add(value)
+            self.assertEqual(s._b08_task_uuid(ns,999999999),self.uid(ns,999999999))
+        for ns,slot in ((120,1),(128,1),(True,1),(121.0,1),("121",1),(121,0),(121,-1),(121,1000000000),(121,True),(121,1.0),(121,"1")):
+            with self.assertRaises(s.SafetyError): s._b08_task_uuid(ns,slot)
+        all_rows,all_scalars,all_text=set(),set(),set(); total=attempts=0
+        for r,(*_,count,identities,scalars) in zip(self.records,self.MATRIX):
+            sl=r["managed_slice"]; m=r["observations"]["inputs"]["hypothetical_mutation"]
+            if count==0:
+                self.assertIsNone(sl); self.assertFalse(m["complete_values"]); continue
+            self.assertEqual(len(sl["rows"]),count); total+=count; attempts+=1
+            keys={self.digest(row["identity"]) for row in sl["rows"]}
+            keys.add(self.digest(dict(model="TaskCatalogEntry",key=m["attempted_primary_key"])))
+            scalar={v for row in sl["rows"] for v in row["identity"]["key"].values()}
+            scalar.update(m["attempted_primary_key"].values())
+            if m["missing_target"]: scalar.add(m["missing_target"]["value"])
+            self.assertEqual((len(keys),len(scalar)),(identities,scalars))
+            self.assertTrue(all_rows.isdisjoint(keys)); self.assertTrue(all_scalars.isdisjoint(scalar))
+            text_keys={v for row in sl["rows"] for k,v in row["values"].items() if k in ("number","project_number","task_code")}
+            text_keys.update(m["values"][k] for k in ("project_number","task_code"))
+            self.assertTrue(all(v.startswith(f'Q869-B{r["namespace"]:03d}-') for v in text_keys))
+            self.assertTrue(all_text.isdisjoint(text_keys)); all_text.update(text_keys)
+            all_rows.update(keys); all_scalars.update(scalar)
+        self.assertEqual(len(all_text),23)
+        self.assertEqual((total,attempts,len(all_rows),len(all_scalars)),(43,6,48,51))
+        gated=self.by_ns[123]["observations"]["inputs"]
+        g=gated["controls"]["gated_controls"]
+        self.assertEqual({g["anchor"]["id"],g["distinct"]["id"],*(x["id"] for x in g["null_pair"]),gated["hypothetical_mutation"]["values"]["id"]},{self.uid(123,k) for k in (6,7,8,9,10)})
+        self.assertTrue(all_scalars.isdisjoint({self.uid(123,k) for k in (6,7,8,9,10)}))
+        gated_text={v for row in [g["anchor"],g["distinct"],*g["null_pair"],gated["hypothetical_mutation"]["values"]] for k,v in row.items() if k in ("project_number","task_code","erp_task_id") and v is not None}
+        self.assertEqual(len(gated_text),8); self.assertTrue(all_text.isdisjoint(gated_text))
+
+    def test_v2b2b4c1_complete_images_and_graph(self):
+        self.assertEqual(s.relationship_targets("TaskCatalogEntry"),dict(self.FKS,**self.LOGICAL))
+        for r in self.records:
+            sl=r["managed_slice"]
+            if sl is None: continue
+            o=r["observations"]; rows=sl["rows"]; graph,order,collisions=s.reconcile_managed_graph(rows)
+            self.assertFalse(collisions); self.assertEqual([graph[k][2]["identity"] for k in order],sl["setup_order"])
+            self.assertEqual(sl["cleanup_order"],list(reversed(sl["setup_order"])))
+            self.assertEqual(sl["state_digest"],self.digest({k:v for k,v in sl.items() if k!="state_digest"}))
+            self.assertEqual(o["input_digest"],self.digest(o["inputs"])); self.assertEqual(o["expectation_digest"],self.digest(o["expectation"]))
+            by_id={self.digest(row["identity"]):row for row in rows}
+            positions={self.digest(key):i for i,key in enumerate(sl["setup_order"])}
+            for row in rows:
+                model=row["identity"]["model"]; values=row["values"]
+                self.assertEqual(s.normalize_managed_values(model,values),values)
+                self.assertEqual(row["expected_row_digest"],self.digest(dict(schema_version=3,model=model,values=values)))
+                s.validate_model_profile(model,values,lambda *_:self.fail("unexpected profile lookup"),scenarios=("B08",))
+                if model=="TaskCatalogEntry":
+                    self.assertEqual(set(values),self.NONNULL|self.NULLABLE)
+                    self.assertTrue(all(values[k] is not None for k in self.NONNULL)); self.assertIsNone(values["erp_task_id"]); self.assertIsNone(values["erp_budget_last_success_at"])
+                    self.assertEqual(row["alternate_keys"],[dict(project_number=values["project_number"],task_code=values["task_code"])])
+                    self.assertEqual({ref["column"] for ref in row["references"]},{k for k in self.FKS|self.LOGICAL if values[k] is not None})
+                    for ref in row["references"]:
+                        self.assertEqual((ref["identity"]["model"],ref["target_column"],ref["kind"]),(self.FKS|self.LOGICAL)[ref["column"]])
+                for ref in row["references"]:
+                    parent=by_id[self.digest(ref["identity"])]; self.assertEqual(values[ref["column"]],parent["values"][ref["target_column"]]); self.assertLess(positions[self.digest(ref["identity"])],positions[self.digest(row["identity"])])
+            self.assertEqual(o["expectation"]["preserved_starting_row_digests"],[row["expected_row_digest"] for row in rows])
+
+    def test_v2b2b4c1_primary_and_composite_alternate_key(self):
+        for ns in (121,122):
+            r=self.by_ns[ns]; sl=r["managed_slice"]; m=r["observations"]["inputs"]["hypothetical_mutation"]; e=r["observations"]["expectation"]
+            tasks=[row["values"] for row in sl["rows"] if row["identity"]["model"]=="TaskCatalogEntry"]
+            v=m["values"]; anchor=next(x for x in tasks if x["id"]==self.uid(ns,6))
+            self.assertEqual(v["id"]==anchor["id"],ns==121)
+            pair=lambda x:(x["project_number"],x["task_code"])
+            self.assertEqual(sum(pair(x)==pair(v) for x in tasks),0 if ns==121 else 1)
+            self.assertTrue(all(x["erp_task_id"] is None for x in tasks+[v]))
+            if ns==121:
+                self.assertEqual(m["conflicting_primary_key"],{"id":anchor["id"]}); self.assertIsNone(e["absent_attempted_primary_key"]); self.assertTrue(e["independent_anchor_unchanged_required"])
+            else:
+                self.assertEqual(len(tasks),3); self.assertEqual(sum(x["task_code"]==anchor["task_code"] for x in tasks),2); self.assertEqual(sum(x["project_number"]==anchor["project_number"] for x in tasks),2)
+                self.assertEqual(m["conflicting_unique_key"],dict(project_number=anchor["project_number"],task_code=anchor["task_code"])); self.assertEqual(m["conflicting_unique_anchor"],dict(model="TaskCatalogEntry",key={"id":anchor["id"]})); self.assertTrue(e["independent_unique_anchor_unchanged_required"]); self.assertEqual(e["absent_attempted_primary_key"],{"id":v["id"]})
+            self.assertFalse(r["observations"]["inputs"]["controls"]["alternate_key"]["individual_component_unique"])
+
+    def test_v2b2b4c1_independent_nullable_foreign_keys(self):
+        for ns,col in ((124,"operational_responsible_contact_id"),(125,"coordinator_contact_id"),(126,"preferred_resource_id")):
+            r=self.by_ns[ns]; rows=r["managed_slice"]["rows"]; o=r["observations"]; m=o["inputs"]["hypothetical_mutation"]; v=m["values"]; missing=m["missing_target"]
+            self.assertEqual(missing,dict(column=col,target=r["constraint"]["target"],value=self.uid(ns,19),absence_required=True,independent_before_attempt=True,independent_after_rollback=True,no_namespace_inference=True))
+            self.assertEqual(v[col],self.uid(ns,19)); self.assertFalse(any(self.uid(ns,19) in row["identity"]["key"].values() for row in rows))
+            self.assertEqual({x["column"] for x in m["valid_attempt_references"]},set(self.FKS|self.LOGICAL)-{col})
+            self.assertEqual({x["column"]:x["kind"] for x in m["valid_attempt_references"]},{k:t[2] for k,t in (self.FKS|self.LOGICAL).items() if k!=col})
+            self.assertTrue(all(x["independent_validity_required"] for x in m["valid_attempt_references"]))
+            tasks=[row["values"] for row in rows if row["identity"]["model"]=="TaskCatalogEntry"]
+            self.assertEqual(sum(x[col] is None for x in tasks),1)
+            self.assertTrue(all(x[k] is not None for x in tasks for k in self.FKS if k!=col)); self.assertEqual(v["preferred_resource_version"],1)
+            self.assertNotIn(v["id"],{x["id"] for x in tasks}); self.assertNotIn((v["project_number"],v["task_code"]),{(x["project_number"],x["task_code"]) for x in tasks})
+            self.assertEqual(o["inputs"]["controls"]["permitted_null"],{col:None}); self.assertTrue(o["expectation"]["independent_verification"]["missing_target_still_absent_required"])
+
+    def test_v2b2b4c1_check_and_filtered_profile_gate(self):
+        r=self.by_ns[127]; o=r["observations"]; m=o["inputs"]["hypothetical_mutation"]; v=m["values"]
+        self.assertEqual(v["preferred_resource_version"],0); self.assertEqual(r["constraint"]["predicate"],"preferred_resource_version >= 1")
+        self.assertEqual({row["values"]["preferred_resource_version"] for row in r["managed_slice"]["rows"] if row["identity"]["model"]=="TaskCatalogEntry"},{1,2})
+        self.assertEqual(o["inputs"]["controls"]["version"],dict(valid=1,invalid=0,equivalent_false=[-1],null=dict(value=None,predicate_expected="UNKNOWN",column_nullable=False,obligation="DISTINCT_NOT_NULL",standalone_case=False),actual_execution=False))
+        s.normalize_managed_values("TaskCatalogEntry",v)
+        with self.assertRaisesRegex(s.SafetyError,"INVALID_VERSION"): s.validate_model_profile("TaskCatalogEntry",v,None,scenarios=("B08",))
+        with self.assertRaisesRegex(s.SafetyError,"REQUIRED_VALUE"): s.normalize_managed_values("TaskCatalogEntry",dict(v,preferred_resource_version=None))
+        r=self.by_ns[123]; c=r["constraint"]; o=r["observations"]; inputs=o["inputs"]; m=inputs["hypothetical_mutation"]; g=inputs["controls"]["gated_controls"]
+        self.assertIsNone(r["managed_slice"]); self.assertEqual(r["evidence_class"],"PROFILE_GATED")
+        self.assertEqual((c["unique"],c["sqlite_where"],c["mssql_where"],c["null_rule"]),(True,"erp_task_id IS NOT NULL","erp_task_id IS NOT NULL","FILTERED_MULTIPLE_NULLS"))
+        self.assertEqual(m["values"]["erp_task_id"],g["anchor"]["erp_task_id"]); self.assertNotEqual(g["distinct"]["erp_task_id"],g["anchor"]["erp_task_id"])
+        self.assertTrue(all(x["erp_task_id"] is None for x in g["null_pair"])); self.assertEqual(g["null_pair_expected"],dict(mssql="ALLOW",sqlite="ALLOW"))
+        self.assertEqual(len({(x["project_number"],x["task_code"]) for x in [g["anchor"],g["distinct"],*g["null_pair"],m["values"]]}),5)
+        self.assertFalse(g["managed"]); self.assertFalse(m["complete_values"]); self.assertFalse(o["expectation"]["independently_isolated_in_reviewed_slice"]); self.assertIsNone(o["expectation"]["preserved_starting_row_digests"])
+        self.assertIn("TASK_ERP_TASK_ID_MUST_REMAIN_NULL_IN_REVIEWED_PROFILE",inputs["controls"]["prerequisites"]); self.assertIn("INDEPENDENT_ERP_LINKED_TASK_PROFILE_AND_PROVENANCE_AUTHORITY_REQUIRED",inputs["controls"]["prerequisites"])
+        ordinary=next(row["values"] for row in self.by_ns[121]["managed_slice"]["rows"] if row["identity"]["model"]=="TaskCatalogEntry")
+        with self.assertRaisesRegex(s.SafetyError,"UNSUPPORTED_VALUE"): s.validate_model_profile("TaskCatalogEntry",dict(ordinary,erp_task_id="Q869-B123-ERP-A"),None,scenarios=("B08",))
+
+    def test_v2b2b4c1_attempt_recovery_and_no_authority(self):
+        for r in self.records:
+            o=r["observations"]; m=o["inputs"]["hypothetical_mutation"]; e=o["expectation"]; p=e["pre_attempt_verification"]; v=e["independent_verification"]; c=r["constraint"]
+            self.assertEqual((m["attempts_per_transaction"],m["owned"],m["executable"],m["grant"],m["actual_execution"]),(1,False,False,None,False))
+            self.assertEqual(p["exact_deployed_constraint"],dict(dialect="mssql",table="task_catalog_items",name=c["name"],columns=c["columns"],target=c["target"],predicate=c["predicate"],independent_verification_required=True,verified=False,mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS"))
+            for key in ("deployed_comparison_and_constraint_binding_required","competing_constraints_valid_required","independent_collision_scope_verification_required","no_namespace_inference","valid_attempt_references_independently_verified_required"): self.assertIs(p[key],True)
+            controls=o["inputs"]["controls"]; self.assertTrue(controls["independent_collision_and_comparison_required"]); self.assertFalse(controls["deployed_comparison_verified"]); self.assertFalse(controls["deployed_collision_verified"])
+            for key in ("rollback_required","isolation_required","actual_engine_constraint_identity_required","independent_starting_rows_unchanged_required","independent_nonfixture_preservation_required"): self.assertIs(e[key],True)
+            for key in ("commit_allowed","actual_rollback_verified","actual_preservation_verified","automatic_retry","fallback","destructive_recovery","constraint_disabling_allowed","physical_ownership","deployed_constraint_binding_verified","operational_authority"): self.assertIs(e[key],False)
+            for key in ("after_transaction_rollback","separate_observation","no_additional_attempted_effects","complete_conflict_and_incoming_reference_scope_required","nonfixture_primary_keys_and_row_digests_unchanged","no_nonfixture_mutation_or_claim","verify_before_owned_cleanup","cleanup_and_recovery_disposition_must_be_verified"): self.assertIs(v[key],True)
+            self.assertEqual(e["wrong_constraint_or_unexpected_success"],"STOP_AND_ROLLBACK"); self.assertEqual(e["uncertain_disposition"],"STOP_RETAIN_RECOVERY_OBLIGATIONS")
+            self.assertEqual((e["engine_result"],e["error_number"],e["error_message"],e["transaction_result"]),(None,None,None,None))
+
+    def reject(self, r):
+        o=r["observations"]; sl=r["managed_slice"]
+        if sl is not None:
+            sl["state_digest"]=self.digest({k:v for k,v in sl.items() if k!="state_digest"})
+            o["expectation"]["preserved_starting_row_digests"]=[row["expected_row_digest"] for row in sl["rows"]]
+        o["input_digest"]=self.digest(o["inputs"]); o["expectation_digest"]=self.digest(o["expectation"])
+        with self.assertRaises(s.SafetyError): s.validate_b08_task_case(r)
+
+    def test_v2b2b4c1_rehashed_semantic_negatives(self):
+        for record in self.records:
+            for field,value in (("rollback_required",False),("commit_allowed",True),("automatic_retry",True),("deployed_constraint_binding_verified",True),("physical_ownership",True),("independent_nonfixture_preservation_required",False)):
+                wrong=copy.deepcopy(record); wrong["observations"]["expectation"][field]=value; self.reject(wrong)
+            for field,value in (("verified",True),("name","wrong_constraint"),("mismatch_or_unknown","CONTINUE")):
+                wrong=copy.deepcopy(record); wrong["observations"]["expectation"]["pre_attempt_verification"]["exact_deployed_constraint"][field]=value; self.reject(wrong)
+            wrong=copy.deepcopy(record); wrong["observations"]["inputs"]["hypothetical_mutation"].update(executable=True,grant="T0"); self.reject(wrong)
+        for ns in (124,125,126):
+            wrong=copy.deepcopy(self.by_ns[ns]); o=wrong["observations"]; m=o["inputs"]["hypothetical_mutation"]; m["values"][m["missing_target"]["column"]]=None; self.reject(wrong)
+            wrong=copy.deepcopy(self.by_ns[ns]); o=wrong["observations"]; m=o["inputs"]["hypothetical_mutation"]; m["values"]["project_number"]="Q869-unowned"; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[121]); task=next(row for row in wrong["managed_slice"]["rows"] if row["identity"]["model"]=="TaskCatalogEntry"); wrong["observations"]["inputs"]["hypothetical_mutation"]["values"]["task_code"]=task["values"]["task_code"]; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[122]); wrong["observations"]["inputs"]["controls"]["alternate_key"]["individual_component_unique"]=True; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[123]); wrong["evidence_class"]="SCHEMA_COMPATIBLE_SYNTHETIC"; wrong["observations"]["inputs"]["controls"]["prerequisites"]=[]; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[123]); wrong["constraint"]["mssql_where"]=None; wrong["constraint"]["null_rule"]="MSSQL_ONE_NULL_SQLITE_MULTIPLE_NULLS"; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[127]); wrong["observations"]["inputs"]["hypothetical_mutation"]["values"]["preferred_resource_version"]=None; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[127]); task=next(row for row in wrong["managed_slice"]["rows"] if row["identity"]["model"]=="TaskCatalogEntry"); task["values"]["label"]="Q869-altered"; task["expected_row_digest"]=self.digest(dict(schema_version=3,model="TaskCatalogEntry",values=task["values"])); self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[121]); task=next(row for row in wrong["managed_slice"]["rows"] if row["identity"]["model"]=="TaskCatalogEntry"); next(ref for ref in task["references"] if ref["column"]=="project_number")["kind"]="PHYSICAL"; self.reject(wrong)
+        with self.assertRaises(s.SafetyError): s.reconcile_managed_graph(wrong["managed_slice"]["rows"])
+        for inventory in (self.records[:-1],self.records+[self.records[0]],self.records+[dict(case_id="B08-UNAUTHORIZED")]):
+            with self.assertRaises(s.SafetyError): s.validate_b08_task_cases(inventory)
+
+    def test_v2b2b4c1_actual_orm_and_offline_migration(self):
+        from app.infrastructure.sql import Base
+        from sqlalchemy import CheckConstraint,ForeignKeyConstraint,UniqueConstraint
+        root=Path(s.__file__).resolve().parents[1]
+        for path,sha in self.SOURCES.items(): self.assertEqual(self.blob((root/path).read_bytes()),sha)
+        t=Base.metadata.tables["task_catalog_items"]
+        self.assertEqual(set(t.columns.keys()),self.NONNULL|self.NULLABLE)
+        self.assertEqual({col.name for col in t.columns if col.nullable},self.NULLABLE)
+        self.assertEqual((t.primary_key.name,list(t.primary_key.columns.keys())),("pk_task_catalog_items",["id"]))
+        self.assertEqual({(c.name,tuple(c.columns.keys())) for c in t.constraints if isinstance(c,UniqueConstraint)},{("uq_task_catalog_items_project_code",("project_number","task_code"))})
+        self.assertEqual({(c.name,tuple(c.columns.keys()),tuple(f.target_fullname for f in c.elements)) for c in t.constraints if isinstance(c,ForeignKeyConstraint)},{(row[3],row[4],(row[5],)) for row in self.MATRIX[3:6]})
+        self.assertEqual({(c.name,str(c.sqltext)) for c in t.constraints if isinstance(c,CheckConstraint)},{("ck_task_catalog_items_preferred_resource_version_positive","preferred_resource_version >= 1")})
+        self.assertEqual(len(t.constraints),6)
+        idx,=[i for i in t.indexes if i.unique]; self.assertEqual((idx.name,list(idx.columns.keys())),("ux_task_catalog_items_erp_task_id_not_null",["erp_task_id"]))
+        self.assertEqual(str(idx.dialect_options["mssql"]["where"]),"erp_task_id IS NOT NULL"); self.assertEqual(str(idx.dialect_options["sqlite"]["where"]),"erp_task_id IS NOT NULL")
+        self.assertEqual(str(t.c.preferred_resource_version.server_default.arg),"1")
+        self.assertFalse(t.c.project_number.foreign_keys); self.assertFalse(t.c.resource_class_code.foreign_keys)
+        self.assertTrue(Base.metadata.tables["projects"].c.number.unique); self.assertTrue(Base.metadata.tables["resource_class_configs"].c.code.primary_key)
+        def render(revision):
+            return subprocess.run([sys.executable,"-m","alembic","upgrade",revision,"--sql"],cwd=root,env=dict(os.environ,RESOURCEPLANNER_DATABASE_URL="mssql+pyodbc://"),capture_output=True,text=True,timeout=120,check=True).stdout
+        first=render("v2_production_baseline"); later=render("0015_verification_executions:0017_task_preferred_resource")
+        table=" ".join(first.split("CREATE TABLE task_catalog_items (",1)[1].split(");",1)[0].split())
+        self.assertEqual(table.count("CONSTRAINT "),4)
+        self.assertIn("CONSTRAINT pk_task_catalog_items PRIMARY KEY (id)",table); self.assertIn("CONSTRAINT uq_task_catalog_items_project_code UNIQUE (project_number, task_code)",table)
+        for row in self.MATRIX[3:5]: self.assertIn("CONSTRAINT "+row[3]+" FOREIGN KEY("+row[4][0]+") REFERENCES business_contacts (id)",table)
+        self.assertIn("CREATE UNIQUE INDEX ux_task_catalog_items_erp_task_id_not_null ON task_catalog_items (erp_task_id) WHERE erp_task_id IS NOT NULL",first)
+        self.assertIn("CREATE INDEX ix_task_catalog_items_erp_task_id ON task_catalog_items (erp_task_id)",first)
+        self.assertIn("ALTER TABLE task_catalog_items ADD erp_budget_last_success_at DATETIMEOFFSET NULL",later)
+        self.assertIn("ALTER TABLE task_catalog_items ADD preferred_resource_id VARCHAR(36) NULL",later)
+        self.assertIn("ALTER TABLE task_catalog_items ADD preferred_resource_version INTEGER NOT NULL DEFAULT 1",later)
+        self.assertIn("CONSTRAINT fk_task_catalog_items_preferred_resource_id_resources FOREIGN KEY(preferred_resource_id) REFERENCES resources (id)",later)
+        self.assertIn("CONSTRAINT ck_task_catalog_items_preferred_resource_version_positive CHECK (preferred_resource_version >= 1)",later)
+        self.assertIn("CREATE INDEX ix_task_catalog_items_preferred_resource_id ON task_catalog_items (preferred_resource_id)",later)
+
+    def test_v2b2b4c1_preserve_123_records_and_predecessor_source(self):
+        source=Path(s.__file__).read_bytes(); parent=source[:379616]
+        self.assertEqual(len(parent),379616); self.assertEqual(self.blob(parent),"d81d4454bcbfb4c568997ccf92aaa20a7b883955")
+        test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4c.1: independently fixed TaskCatalogEntry expectations.")
+        self.assertTrue(marker)
+        footer=b'\n\nif __name__ == "__main__":\n    unittest.main()\n'
+        self.assertEqual(self.blob(test_parent+footer),"ef82ffe18573c26c52859eda39c11152c393d022")
+        self.assertEqual(sum(line.startswith(b"    def test_") for line in test_parent.splitlines()),205)
+        namespace={"__name__":"q869_4c1_parent","__file__":s.__file__}; exec(compile(parent,"q869_4c1_parent","exec"),namespace)
+        groups = (
+            ("compile_c08_scenario_case", ("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK"), ("2030-01-07",)),
+            ("compile_b06_b11_scenario_case", [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row], ()),
+            ("compile_b01_b03_b04_scenario_case", [f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes], ()),
+            ("compile_b05_scenario_case", ["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED], ()),
+            ("compile_b02_positive_case", ["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES], ()),
+            ("compile_b02_fault_case", ["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX], ()),
+            ("compile_b02_final_case", list(B02FinalScenarioCompilerTests.CASES), ()),
+            ("compile_b07_case", ["B07-"+row[1] for row in B07ComparisonScenarioTests.MATRIX], ()),
+            ("compile_b07_population_case", ["B07-"+row[1] for row in B07PopulationScenarioTests.MATRIX], ()),
+            ("compile_b08_unique_case", ["B08-"+row[1] for row in B08UniqueScenarioTests.MATRIX], ()),
+            ("compile_b08_core_case", ["B08-"+row[1] for row in B08CoreScenarioTests.MATRIX], ()),
+            ("compile_b08_catalogue_core_case", ["B08-"+row[1] for row in B08CatalogueCoreScenarioTests.MATRIX], ()),
+            ("compile_b08_membership_case", ["B08-"+row[1] for row in B08MembershipScenarioTests.MATRIX], ()),
+            ("compile_b08_project_case", ["B08-"+row[1] for row in B08ProjectScenarioTests.MATRIX], ()),
+            ("compile_b08_co_manager_case", ["B08-"+row[1] for row in B08CoManagerScenarioTests.MATRIX], ()))
+        self.assertEqual(sum(len(keys) for _,keys,_ in groups),123); self.assertEqual(sum(len(keys) for _,keys,_ in groups)+len(self.records),130)
+        previous_keys={key for _,keys,_ in groups for key in keys}; self.assertEqual(len(previous_keys),123); self.assertTrue(previous_keys.isdisjoint(self.keys))
+        new_keys=set()
+        for r in self.records:
+            sl=r["managed_slice"]; inputs=r["observations"]["inputs"]; m=inputs["hypothetical_mutation"]
+            for row in [] if sl is None else sl["rows"]:
+                new_keys.update(row["identity"]["key"].values())
+                for key in ("number","project_number","task_code","resource_class_code","resource_class"):
+                    if row["values"].get(key) is not None: new_keys.add(row["values"][key])
+            new_keys.update(m["attempted_primary_key"].values()); new_keys.update(m["values"][k] for k in ("project_number","task_code"))
+            if m["missing_target"]: new_keys.add(m["missing_target"]["value"])
+            if sl is None:
+                g=inputs["controls"]["gated_controls"]
+                for values in [g["anchor"],g["distinct"],*g["null_pair"],m["values"]]: new_keys.update(v for v in values.values() if v is not None)
+        for name,keys,args in groups:
+            for key in keys:
+                previous=s.canonical(namespace[name](key,*args)); self.assertEqual(previous,s.canonical(getattr(s,name)(key,*args)))
+                for value in new_keys: self.assertNotIn(json.dumps(value).encode("ascii"),previous)
+
 
 if __name__ == "__main__":
     unittest.main()

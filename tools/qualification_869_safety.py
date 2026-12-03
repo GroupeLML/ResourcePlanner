@@ -6309,3 +6309,293 @@ def validate_b08_co_manager_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_CO_MANAGER_CASE_INVENTORY")
     return [validate_b08_co_manager_case(found[key]) for key in keys]
+
+# C1b.2a-V2b.2b.4c.1: TaskCatalogEntry constraint-rejection specifications.
+_B08_TASK_CASES = (
+    (121, "TASK-CATALOG-PK", "PRIMARY_KEY", "pk_task_catalog_items", ("id",), None, None, 101, 471),
+    (122, "TASK-CATALOG-PROJECT-CODE", "UNIQUE_CONSTRAINT", "uq_task_catalog_items_project_code", ("project_number", "task_code"), None, None, 80, 472),
+    (123, "TASK-CATALOG-ERP-TASK-ID", "UNIQUE_INDEX", "ux_task_catalog_items_erp_task_id_not_null", ("erp_task_id",), None, "erp_task_id IS NOT NULL", 92, 487),
+    (124, "TASK-CATALOG-OPERATIONAL-CONTACT-FK", "FOREIGN_KEY", "fk_task_catalog_items_operational_responsible_contact_id_business_contacts", ("operational_responsible_contact_id",), "business_contacts.id", None, 117, 470),
+    (125, "TASK-CATALOG-COORDINATOR-CONTACT-FK", "FOREIGN_KEY", "fk_task_catalog_items_coordinator_contact_id_business_contacts", ("coordinator_contact_id",), "business_contacts.id", None, 120, 469),
+    (126, "TASK-CATALOG-PREFERRED-RESOURCE-FK", "FOREIGN_KEY", "fk_task_catalog_items_preferred_resource_id_resources", ("preferred_resource_id",), "resources.id", None, 149, 71),
+    (127, "TASK-CATALOG-PREFERRED-RESOURCE-VERSION", "CHECK", "ck_task_catalog_items_preferred_resource_version_positive", ("preferred_resource_version",), None, "preferred_resource_version >= 1", 76, 78),
+)
+_B08_TASK_MODEL_BLOB = "a0ec48d43d74cce84fa833df58d25e1f326d6dc3"
+_B08_TASK_BASELINE = "migrations/versions/0001_v2_production_baseline.py"
+_B08_TASK_PREFERRED = "migrations/versions/0017_task_preferred_resource.py"
+_B08_TASK_BASELINE_BLOB = "3c025e52863cb28c0a3f232f39f4ede4c12f0953"
+_B08_TASK_PREFERRED_BLOB = "e0a994d7905dc0a8bbadf61a6b54eee423bb1e7b"
+
+
+def _b08_task_uuid(namespace, slot):
+    require(type(namespace) is int and 121 <= namespace <= 127 and
+            type(slot) is int and 1 <= slot <= 999999999, "B08_TASK_NAMESPACE")
+    return uuid_text(f"8694b000-0000-4000-8000-{namespace:03d}{slot:09d}")
+
+
+def b08_task_case_specification():
+    result = []
+    for ns, suffix, category, name, columns, target, predicate, line, ml in _B08_TASK_CASES:
+        preferred = ns >= 126
+        gated = ns == 123
+        source = dict(orm=dict(file="app/infrastructure/sql/models.py", blob=_B08_TASK_MODEL_BLOB, line=line),
+            naming=dict(file="app/infrastructure/sql/base.py", blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+            migration=dict(file=_B08_TASK_PREFERRED if preferred else _B08_TASK_BASELINE,
+                blob=_B08_TASK_PREFERRED_BLOB if preferred else _B08_TASK_BASELINE_BLOB, line=ml,
+                mssql_name_finalized=ns not in (122, 123), mssql_rendered_constraint_name=name,
+                mssql_rendering_authority="OFFLINE_MIGRATION_DDL", environment=dict(file="migrations/env.py",
+                    blob="a06a207535a58bf0fbc990e3b6157562685017aa", line=23)),
+            row_shape=[dict(file=_B08_TASK_BASELINE, blob=_B08_TASK_BASELINE_BLOB, line=437),
+                dict(file="migrations/versions/0016_task_erp_budget_freshness.py", blob="9a4e279e84bb0055e04befb5fc75e7dd9b93973f", line=19),
+                dict(file=_B08_TASK_PREFERRED, blob=_B08_TASK_PREFERRED_BLOB, line=57)],
+            logical_targets=dict(project_number=dict(model="Project", target_column="number", kind="LOGICAL",
+                file="app/infrastructure/sql/models.py", blob=_B08_TASK_MODEL_BLOB, line=53),
+                resource_class_code=dict(model="ResourceClassConfig", target_column="code", kind="LOGICAL",
+                    file="app/infrastructure/sql/resource_class_models.py", blob="17c94f458f3e8a3e8722de41f1ba500789e0b86b", line=34)))
+        if target:
+            contact = ns in (124, 125)
+            source["target"] = dict(file="app/infrastructure/sql/"+("business_contact_models.py" if contact else "models.py"),
+                blob="f9850b9dd6a9611d391c8a0fcf8ded72304fbe95" if contact else _B08_TASK_MODEL_BLOB,
+                line=46 if contact else 268)
+        constraint = dict(model="TaskCatalogEntry", table="task_catalog_items", category=category,
+            name=name, columns=list(columns), target=target, predicate=predicate, source=source)
+        if gated:
+            constraint.update(unique=True, sqlite_where=predicate, mssql_where=predicate,
+                null_rule="FILTERED_MULTIPLE_NULLS")
+        result.append(dict(case_id="B08-"+suffix, scenario="B08", namespace=ns,
+            sequence=["S", "REJECT", "ROLLBACK", "V"], obligation_source="RUNBOOK_B08",
+            evidence_class="PROFILE_GATED" if gated else "SCHEMA_COMPATIBLE_SYNTHETIC",
+            tier=None, disposition="BLOCKED", physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS)+(["TASK_ERP_TASK_ID_RESTRICTED", "ERP_LINKED_TASK_PROFILE_UNSUPPORTED"] if gated else []),
+            constraint=constraint))
+    return result
+
+
+def _b08_task_history():
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py", source_blob="ef82ffe18573c26c52859eda39c11152c393d022",
+        test_class="QualificationSafetyTests", test_method=method, scope=scope,
+        correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="47f5b3e6f7d30be49645c5bf3453eb063908f860", workflow_number=3322,
+            run_id=47137948977, job_id=144365272515, attempt=1, outcome="PASS", environment=environment))
+        for method, scope, environment in (
+            ("test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS", "ORM_METADATA"),
+            ("test_c1a_task_catalogue_full_plan", "OFFLINE_TASK_PROFILE_AND_OWNED_GRAPH", "OFFLINE"),
+            ("test_r1a_10_composite_and_logical_parent_views", "OFFLINE_PHYSICAL_LOGICAL_REFERENCE_VIEWS", "OFFLINE"))]
+
+
+def _b08_task_values(ns, model, slot, **updates):
+    uid = _b08_task_uuid(ns, slot)
+    prefix = f"Q869-B{ns:03d}"
+    stamp = "2030-01-01T00:00:00Z"
+    times = dict(created_at=stamp, updated_at=stamp)
+    if model == "Project":
+        raw = dict(times, id=uid, number=f"{prefix}-P{slot}", name=f"{prefix}-project{slot}",
+            erp_external_id=None, client=None, project_manager_external_id=None, project_manager_name=None,
+            project_manager_contact_id=None, operational_responsible_override_contact_id=None,
+            operational_responsible_override_version=1, co_managers_version=1, status="active")
+    elif model == "ResourceClassConfig":
+        raw = dict(times, code=f"{prefix}-C{slot}", label=f"{prefix}-class{slot}",
+            average_hourly_cost_cad="25.0000", active=True, version=1)
+    elif model == "BusinessContact":
+        raw = dict(times, id=uid, display_name=f"{prefix}-contact{slot}", email=None, phone=None,
+            active=True, source="LOCAL", external_system=None, external_entity=None, external_id=None, version=1)
+    elif model == "Resource":
+        raw = dict(times, id=uid, name=f"{prefix}-resource{slot}", external_id=None, email=None,
+            residence_city=None, coordinator_contact_id=None, resource_class=f"{prefix}-C2", competencies=None,
+            note=None, active=True, erp_status=None, erp_active=True, erp_department_description=None,
+            erp_department_code=None, erp_employee_class=None, erp_supervisor_external_id=None, erp_phone=None,
+            erp_branch_code=None, erp_contact_id=None, sort_order=0)
+    else:
+        require(model == "TaskCatalogEntry", "B08_TASK_MODEL")
+        raw = dict(times, id=uid, project_number=f"{prefix}-P1", task_code=f"{prefix}-T{slot}",
+            label=f"{prefix}-task{slot}", status="Actif", active=True, billing_rule=None, allocation_rule=None,
+            completion_percent=None, erp_created_at=None, branch=None, approver_name=None,
+            operational_responsible_contact_id=_b08_task_uuid(ns, 3), coordinator_contact_id=_b08_task_uuid(ns, 4),
+            cv_enabled=None, time_entry_enabled=None, expenses_enabled=None, erp_task_id=None,
+            account_group=None, cost_code=None, inventory_id=None, budget_amount_cad=None, budget_actual_cad=None,
+            erp_budget_last_success_at=None, budget_diagnostic=None, workforce_eligible=True,
+            resource_class_code=f"{prefix}-C2", average_hourly_cost_cad=None, budget_hours=None,
+            workforce_diagnostics=None, preferred_resource_id=_b08_task_uuid(ns, 5), preferred_resource_version=1)
+    return dict(raw, **updates)
+
+
+def _b08_task_references(model, values, rows, missing=None):
+    refs = []
+    for col, (parent, target_column, kind) in relationship_targets(model).items():
+        if values[col] is None:
+            continue
+        matches = [r for r in rows if r["identity"]["model"] == parent and r["values"][target_column] == values[col]]
+        if missing is not None and col == missing["column"]:
+            require(kind == "PHYSICAL" and not matches, "B08_TASK_MISSING_TARGET")
+            continue
+        require(len(matches) == 1, "B08_TASK_PARENT")
+        refs.append(dict(column=col, target_column=target_column, kind=kind, identity=matches[0]["identity"]))
+    return refs
+
+
+def _b08_task_row(model, values, rows):
+    require(model in {"Project", "ResourceClassConfig", "BusinessContact", "Resource", "TaskCatalogEntry"}
+            and model in REVIEWED_PROFILES, "B08_TASK_MODEL")
+    return dict(identity=derived_identity(model, values), values=values,
+        alternate_keys=derived_alternate_keys(model, values), collision_keys=derived_collision_keys(model, values),
+        references=_b08_task_references(model, values, rows), expected_row_digest=managed_row_digest(model, values))
+
+
+def compile_b08_task_case(case_id):
+    require(type(case_id) is str, "B08_TASK_CASE_IDENTITY")
+    spec = next((r for r in b08_task_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_TASK_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, category = constraint["model"], constraint["category"]
+    pk, unique, gated = ns == 121, ns in (122, 123), ns == 123
+    uid = lambda slot: _b08_task_uuid(ns, slot)
+    prefix = f"Q869-B{ns:03d}"
+    values = lambda kind, slot, **kw: _b08_task_values(ns, kind, slot, **kw)
+    starting, missing, unique_anchor, check = None, None, None, None
+    valid_refs, prerequisites, rows = [], [], []
+    controls = dict(valid_primary_keys=[], required_references=[], permitted_null=None, version=None,
+        prerequisites=prerequisites, independent_collision_and_comparison_required=True,
+        deployed_comparison_verified=False, deployed_collision_verified=False, filtered_index=dict(name="ux_task_catalog_items_erp_task_id_not_null",
+            columns=["erp_task_id"], predicate="erp_task_id IS NOT NULL", null_rule="FILTERED_MULTIPLE_NULLS",
+            deployed_comparison_verified=False, independent_nonconflict_required=True),
+        alternate_key=dict(name="uq_task_catalog_items_project_code", columns=["project_number", "task_code"],
+            individual_component_unique=False, deployed_comparison_verified=False),
+        logical_references=dict(project_number="Project.number", resource_class_code="ResourceClassConfig.code",
+            physical_rejection_authority=False, independently_owned_valid_required=True))
+    if gated:
+        # Future obligation only. Partial key descriptions, never managed images.
+        def key_description(slot, erp):
+            return dict(id=uid(slot), project_number=prefix+"-P1", task_code=f"{prefix}-T{slot}", erp_task_id=erp)
+        anchor = key_description(6, prefix+"-ERP-A")
+        attempted = key_description(9, anchor["erp_task_id"])
+        unique_anchor = dict(model=model, key={"id": anchor["id"]})
+        prerequisites.extend(["TASK_ERP_TASK_ID_MUST_REMAIN_NULL_IN_REVIEWED_PROFILE",
+            "INDEPENDENT_ERP_LINKED_TASK_PROFILE_AND_PROVENANCE_AUTHORITY_REQUIRED",
+            "COMPLETE_VALID_IMAGES_AND_OWNED_LOGICAL_PHYSICAL_PARENTS_REQUIRED",
+            "EXACT_FILTERED_INDEX_BINDING_AND_DEPLOYED_COMPARISON_REQUIRED",
+            "COMPETING_PK_COMPOSITE_ALTERNATE_KEY_FK_CHECK_AND_NOT_NULL_CONTROLS_REQUIRED",
+            "SEPARATE_FUTURE_FIXTURE_AND_EXECUTION_AUTHORIZATION_REQUIRED"])
+        controls["gated_controls"] = dict(anchor=anchor, distinct=key_description(7, prefix+"-ERP-B"),
+            null_pair=[key_description(8, None), key_description(10, None)],
+            null_pair_expected=dict(mssql="ALLOW", sqlite="ALLOW"), complete_values=False, managed=False,
+            valid_profile_required=True, independent_project_class_and_physical_parent_validity_required=True,
+            null_pair_separate_from_rejected_transaction=True, no_erp_lookup_or_provenance_claim=True)
+    else:
+        for kind, slot in (("Project", 1), ("ResourceClassConfig", 2), ("BusinessContact", 3),
+                           ("BusinessContact", 4), ("Resource", 5)):
+            rows.append(_b08_task_row(kind, values(kind, slot), rows))
+        if ns == 122:
+            rows.append(_b08_task_row("Project", values("Project", 10), rows))
+        anchor = values(model, 6)
+        start_values = [anchor]
+        attempted = values(model, 6 if pk else 9, task_code=prefix+"-attempt")
+        if ns == 122:
+            start_values.extend([values(model, 7, project_number=prefix+"-P10", task_code=anchor["task_code"]),
+                                 values(model, 8)])
+            attempted["task_code"] = anchor["task_code"]
+            unique_anchor = derived_identity(model, anchor)
+        elif category == "FOREIGN_KEY":
+            column = constraint["columns"][0]
+            start_values.append(values(model, 7, **{column: None}))
+            attempted[column] = uid(19)
+            missing = dict(column=column, target=constraint["target"], value=uid(19), absence_required=True,
+                independent_before_attempt=True, independent_after_rollback=True, no_namespace_inference=True)
+            controls["permitted_null"] = {column: None}
+        elif ns == 127:
+            start_values.append(values(model, 7, preferred_resource_version=2))
+            attempted["preferred_resource_version"] = 0
+            check = dict(valid=1, invalid=0, equivalent_false=[-1], null=dict(value=None,
+                predicate_expected="UNKNOWN", column_nullable=False, obligation="DISTINCT_NOT_NULL", standalone_case=False),
+                actual_execution=False)
+            controls["version"] = check
+        for raw in start_values:
+            rows.append(_b08_task_row(model, raw, rows))
+        graph, order, collisions = reconcile_managed_graph(rows)
+        require(not collisions, "B08_TASK_MULTIPLICITY")
+
+        def lookup(kind, identity):
+            key = row_key(dict(model=kind, key={MODELS[kind][1][0]: identity}))
+            require(key in graph, "UNOWNED_REFERENCE")
+            return graph[key][1]
+
+        for kind, raw, _ in graph.values():
+            validate_model_profile(kind, raw, lookup, scenarios=("B08",))
+        starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+            setup_order=[graph[k][2]["identity"] for k in order], cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+        starting["state_digest"] = digest(starting)
+        controls["valid_primary_keys"] = starting["setup_order"]
+        normalize_managed_values(model, attempted)
+        validate_model_profile(model, dict(attempted, preferred_resource_version=1) if check else attempted,
+            lookup, scenarios=("B08",))
+        require((row_key(derived_identity(model, attempted)) in graph) == pk, "B08_TASK_PK_SCOPE")
+        keys = derived_alternate_keys(model, attempted)
+        require(len(keys) == 1 and set(keys[0]) == {"project_number", "task_code"}, "B08_TASK_ALTERNATE_VIEW")
+        matches = [r["identity"] for kind, _, r in graph.values() if kind == model and
+                   any(k in r["alternate_keys"] for k in keys)]
+        require(matches == ([unique_anchor] if unique else []), "B08_TASK_ALTERNATE_SCOPE")
+        require(not derived_collision_keys(model, attempted), "B08_TASK_COLLISION_SCOPE")
+        valid_refs = [dict(ref, independent_validity_required=True) for ref in _b08_task_references(model, attempted, rows, missing)]
+        controls["required_references"] = valid_refs
+    primary = {"id": attempted["id"]}
+    conflicting_key = ({"erp_task_id": attempted["erp_task_id"]} if gated else
+        {"project_number": attempted["project_number"], "task_code": attempted["task_code"]} if unique else None)
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted,
+        complete_values=not gated, intended_constraint=constraint["name"], attempted_primary_key=primary,
+        conflicting_primary_key=primary if pk else None, conflicting_unique_anchor=unique_anchor,
+        conflicting_unique_key=conflicting_key, missing_target=missing, valid_attempt_references=valid_refs,
+        attempts_per_transaction=1, owned=False, executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=category, intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=not gated,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True,
+            competing_constraints_valid_required=True, independent_collision_scope_verification_required=True,
+            fixture_anchor_ownership_required=pk,
+            unique_anchor_ownership_required=unique, attempted_primary_key_absence_required=not pk,
+            missing_target_absence_required=missing is not None, valid_attempt_references_independently_verified_required=True,
+            complete_profile_and_independent_parent_authority_required=gated, no_namespace_inference=True,
+            exact_deployed_constraint=dict(dialect="mssql", table=constraint["table"], name=constraint["name"],
+                columns=constraint["columns"], target=constraint["target"], predicate=constraint["predicate"],
+                independent_verification_required=True, verified=False, mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS")),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True,
+        wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK", engine_result=None, error_number=None,
+        error_message=None, transaction_result=None, commit_allowed=False, rollback_required=True,
+        actual_rollback_verified=False, independent_absence_required=not pk, absent_attempted_primary_key=None if pk else primary,
+        independent_anchor_unchanged_required=pk, conflicting_primary_key=primary if pk else None,
+        independent_unique_anchor_unchanged_required=unique, conflicting_unique_anchor=unique_anchor,
+        independent_starting_rows_unchanged_required=True,
+        preserved_starting_row_digests=None if gated else [r["expected_row_digest"] for r in starting["rows"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table=constraint["table"], attempted_primary_key_absent=not pk,
+            conflicting_anchor_present_and_unchanged=pk, unique_anchor_present_and_unchanged=unique,
+            valid_attempt_references_unchanged_required=True, missing_target_still_absent_required=missing is not None,
+            no_additional_attempted_effects=True, complete_conflict_and_incoming_reference_scope_required=True,
+            nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+            verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        constraint_disabling_allowed=False, uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+        physical_ownership=False, deployed_constraint_binding_verified=False, operational_authority=False,
+        resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+            expectation_digest=digest(expectation), evidence_references=_b08_task_history()))))
+
+
+def validate_b08_task_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_TASK_CASE_IDENTITY")
+    expected = compile_b08_task_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_TASK_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_task_cases(candidates):
+    require(type(candidates) is list, "B08_TASK_CASE_INVENTORY")
+    keys = ["B08-"+row[1] for row in _B08_TASK_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_TASK_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_TASK_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_TASK_CASE_INVENTORY")
+    return [validate_b08_task_case(found[key]) for key in keys]
