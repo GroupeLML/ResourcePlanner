@@ -8199,7 +8199,23 @@ class B08CoManagerScenarioTests(unittest.TestCase):
         self.assertEqual(self.blob(parent),"6dcfd9c9b8f7bc3e34bdfcb4b47c6ac1cbc74ed0")
         test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4b.5: independently fixed ProjectCoManager expectations.")
         self.assertTrue(marker)
-        correction=b'        def verified_historical_prefix(raw):\n            prefix=raw[:365928]\n            self.assertEqual(len(prefix),365928)\n            self.assertEqual(self.blob(prefix),"6dcfd9c9b8f7bc3e34bdfcb4b47c6ac1cbc74ed0")\n            return prefix\n\n        complete_source=Path(s.__file__).read_bytes()\n        source=verified_historical_prefix(complete_source)\n        self.assertEqual(verified_historical_prefix(complete_source+b"\\n# legitimate later additive source\\n"),source)\n        with self.assertRaises(AssertionError):\n            verified_historical_prefix(bytes([source[0]^1])+source[1:]+complete_source[len(source):])\n        with self.assertRaises(AssertionError):\n            verified_historical_prefix(source[:-1])\n'
+        correction=(
+            b'        def verified_historical_prefix(raw):\n'
+            b'            prefix=raw[:365928]\n'
+            b'            self.assertEqual(len(prefix),365928)\n'
+            b'            self.assertEqual(self.blob(prefix),"6dcfd9c9b8f7bc3e34bdfcb4b47c6ac1cbc74ed0")\n'
+            b'            return prefix\n'
+            b'\n'
+            b'        complete_source=Path(s.__file__).read_bytes()\n'
+            b'        source=verified_historical_prefix(complete_source)\n'
+            b'        self.assertEqual(verified_historical_prefix(complete_source+'
+            br'b"\n# legitimate later additive source\n"'
+            b'),source)\n'
+            b'        with self.assertRaises(AssertionError):\n'
+            b'            verified_historical_prefix(bytes([source[0]^1])+source[1:]+complete_source[len(source):])\n'
+            b'        with self.assertRaises(AssertionError):\n'
+            b'            verified_historical_prefix(source[:-1])\n'
+        )
         original=b'        source=Path(s.__file__).read_bytes()\n'
         self.assertEqual(test_parent.count(correction),1)
         reconstructed=test_parent.replace(correction,original,1)+b'\n\nif __name__ == "__main__":\n    unittest.main()\n'
