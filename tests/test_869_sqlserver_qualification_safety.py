@@ -8521,7 +8521,7 @@ class B08TaskScenarioTests(unittest.TestCase):
     def test_v2b2b4c1_preserve_123_records_and_predecessor_source(self):
         source=Path(s.__file__).read_bytes(); parent=source[:379616]
         self.assertEqual(len(parent),379616); self.assertEqual(self.blob(parent),"d81d4454bcbfb4c568997ccf92aaa20a7b883955")
-        test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4c.1: independently fixed TaskCatalogEntry expectations.")
+        test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n# C1b.2a-V2b.2b.4c.1: independently fixed TaskCatalogEntry expectations.")
         self.assertTrue(marker)
         footer=b'\n\nif __name__ == "__main__":\n    unittest.main()\n'
         self.assertEqual(self.blob(test_parent+footer),"ef82ffe18573c26c52859eda39c11152c393d022")
