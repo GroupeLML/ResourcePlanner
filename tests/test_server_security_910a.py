@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
-from functools import partial
+from functools import partial, partialmethod, wraps
 import gc
 import inspect
 import sys
@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Timer, get_ident
 from time import monotonic
+from types import GeneratorType, coroutine
 import unittest
 from unittest.mock import patch
 
@@ -1382,3 +1383,407 @@ class Ownership910AR1Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(await self.invoke(registration, guard=True), False)
         await self.until(lambda: outcomes == [False])
         self.snapshot(registration, published=2, claimed=2, pending=0, disposal_attempts=0)
+
+    def _r2_compose(self, registration, *, guard):
+        app = FastAPI()
+        if guard:
+            resolver = static_auth_resolver(principal())
+            install_authorization_middleware(
+                app, resolver, csrf_guard=registration.producer,
+                blocking_work=self.policy, resolver_registration=self.standard(resolver),
+                csrf_registration=registration,
+            )
+        else:
+            install_authorization_middleware(
+                app, registration.producer, blocking_work=self.policy,
+                resolver_registration=registration,
+            )
+        return app
+
+    async def test_r2_deferred_disposer_declarations_rejected_before_all_boundaries(self):
+        producer_calls, created, body_calls, disposer_bodies = [], [], [], []
+
+        async def async_dispose(*args):
+            disposer_bodies.append("coroutine")
+
+        def generator_dispose(*args):
+            disposer_bodies.append("generator")
+            yield None
+
+        async def async_generator_dispose(*args):
+            disposer_bodies.append("async_generator")
+            yield None
+
+        forms = []
+        for label, operation in (
+            ("coroutine", async_dispose), ("generator", generator_dispose),
+            ("async_generator", async_generator_dispose),
+        ):
+            class Instance:
+                __call__ = operation
+                dispose = operation
+
+            class Static:
+                __call__ = staticmethod(operation)
+
+            class ClassMethod:
+                __call__ = classmethod(operation)
+
+            class PartialMethod:
+                __call__ = partialmethod(operation)
+                dispose = partialmethod(operation)
+
+            class PartialAttribute:
+                __call__ = partial(operation)
+
+            class WrappedInstance:
+                __call__ = staticmethod(partial(Instance()))
+
+            class InheritedPartial(partial):
+                pass
+
+            class OverridePartial(partial):
+                __call__ = operation
+
+            class NoDynamicLookup(partial):
+                def __getattribute__(self, name):
+                    raise AssertionError("disposer attribute lookup executed")
+
+            instance = Instance()
+            inner = partial(instance)
+            inner.keep_binding = True  # Retain a real nested partial, not flattening.
+            nested = partial(inner)
+            self.assertIs(nested.func, inner)
+            pm = PartialMethod()
+            for form, disposer in (
+                ("function", operation), ("bound_method", instance.dispose),
+                ("instance", instance), ("partial_function", partial(operation)),
+                ("partial_method", partial(instance.dispose)),
+                ("partial_instance", partial(instance)), ("nested_partial", nested),
+                ("function_call", operation.__call__),
+                ("partial_call", partial(instance).__call__),
+                ("static_instance", Static()), ("class_instance", ClassMethod()),
+                ("partialmethod_instance", pm), ("partialmethod_bound", pm.dispose),
+                ("partialmethod_unbound", partial(PartialMethod.dispose, pm)),
+                ("partial_attribute", PartialAttribute()),
+                ("wrapped_instance", WrappedInstance()),
+                ("inherited_partial", InheritedPartial(instance)),
+                ("override_partial", OverridePartial(lambda value: None)),
+                ("no_dynamic_lookup", NoDynamicLookup(instance)),
+            ):
+                forms.append((label + "_" + form, disposer))
+
+        @coroutine
+        def generator_coroutine_dispose(value):
+            disposer_bodies.append("generator_coroutine")
+            yield None
+
+        @inspect.markcoroutinefunction
+        def marked_dispose(value):
+            disposer_bodies.append("marked")
+            return async_dispose(value)
+
+        forms.extend((("generator_coroutine", generator_coroutine_dispose),
+                      ("marked", marked_dispose)))
+
+        async def body():
+            body_calls.append(True)
+            return principal()
+
+        def producer(request):
+            producer_calls.append(True)
+            result = OwnedWrapper(body())
+            created.append(result)
+            return result
+
+        known_resolver = oidc_session_auth_resolver(COOKIE)
+        known_guard = oidc_csrf_guard(OidcRuntime(client=None, cookie_name=COOKIE, csrf_cookie_name=CSRF))
+        with (
+            patch.object(BlockingWork, "run_security", side_effect=AssertionError("admission reached")) as admission,
+            patch.object(_ResultHandoff, "publish", side_effect=AssertionError("publication reached")) as publish,
+            patch.object(_ResultHandoff, "_dispose_owned", side_effect=AssertionError("disposal reached")) as dispose,
+            patch.object(OidcSessionResolver, "session_token", side_effect=AssertionError("resolver precheck reached")) as precheck_resolver,
+            patch.object(OidcCsrfGuard, "precheck", side_effect=AssertionError("guard precheck reached")) as precheck_guard,
+            patch.object(OidcSessionResolver, "__call__", side_effect=AssertionError("resolver invoked")) as call_resolver,
+            patch.object(OidcCsrfGuard, "__call__", side_effect=AssertionError("guard invoked")) as call_guard,
+            warnings.catch_warnings(record=True) as observed,
+        ):
+            warnings.simplefilter("always", RuntimeWarning)
+            for label, disposer in forms:
+                for guard in (False, True):
+                    for operation in (producer, known_guard if guard else known_resolver):
+                        with self.subTest(form=label, guard=guard, oidc=operation is not producer):
+                            registration = self.owned(operation, disposer)
+                            with self.assertRaises(ResultConfigurationError):
+                                self._r2_compose(registration, guard=guard)
+                            with self.assertRaises(ResultConfigurationError):
+                                await self.invoke(registration, guard=guard)
+                            self.assertTrue(all(value == 0 for value in registration.acknowledgements.snapshot().values()))
+                            self.assertEqual(self.policy.remaining.security_remaining, 0)
+            for boundary in (admission, publish, dispose, precheck_resolver, precheck_guard,
+                             call_resolver, call_guard):
+                boundary.assert_not_called()
+            self.assertEqual((producer_calls, created, body_calls, disposer_bodies), ([], [], [], []))
+            gc.collect()  # Diagnostic observation only; no cleanup path is invoked.
+            self.assertFalse(any("was never awaited" in str(w.message) for w in observed))
+
+    async def test_r2_synchronous_disposer_forms_consume_and_abandon_both_contracts(self):
+        for guard in (False, True):
+            for abandoned in (False, True):
+                for form in ("function", "bound", "instance", "partial", "partial_instance",
+                             "nested", "partialmethod_bound", "partialmethod_unbound",
+                             "static", "class", "sync_wrapper", "override_partial",
+                             "no_dynamic_lookup", "opaque_descriptor"):
+                    with self.subTest(guard=guard, abandoned=abandoned, form=form):
+                        hold = self.hold() if abandoned else None
+                        answer = True if guard else principal()
+                        calls, created, bodies, attempts, bindings = [], [], [], [], []
+
+                        async def body():
+                            bodies.append(get_ident())
+                            return answer
+
+                        def producer(request):
+                            calls.append(get_ident())
+                            value = OwnedWrapper(body())
+                            created.append(value)
+                            if hold is not None:
+                                hold.block()
+                            return value
+
+                        def dispose(value):
+                            attempts.append(get_ident())
+                            self.assertIs(value, created[0])
+                            value.body.close()
+
+                        class Sync:
+                            def __call__(self, value):
+                                dispose(value)
+
+                            dispose_bound = __call__
+                            dispose_partial = partialmethod(__call__)
+
+                        class Static:
+                            __call__ = staticmethod(dispose)
+
+                        class ClassMethod:
+                            @classmethod
+                            def __call__(cls, value):
+                                dispose(value)
+
+                        async def lazy_metadata(value):
+                            self.fail("metadata is not the actual invocation")
+
+                        @wraps(lazy_metadata)
+                        def sync_wrapper(value):
+                            dispose(value)
+
+                        class OverridePartial(partial):
+                            def __call__(self, value):
+                                dispose(value)
+
+                        class NoDynamicLookup:
+                            def __getattribute__(self, name):
+                                raise AssertionError("disposer attribute lookup executed")
+
+                            def __call__(self, value):
+                                dispose(value)
+
+                        class OpaqueDescriptor:
+                            def __get__(self, instance, owner):
+                                bindings.append(get_ident())
+                                return dispose
+
+                            async def __call__(self, value):
+                                self.fail("descriptor's own callable must not be invoked")
+
+                        class WithDescriptor:
+                            __call__ = OpaqueDescriptor()
+
+                        instance = Sync()
+                        inner = partial(instance)
+                        inner.keep_binding = True
+                        nested = partial(inner)
+                        self.assertIs(nested.func, inner)
+                        disposer = {
+                            "function": dispose, "bound": instance.dispose_bound,
+                            "instance": instance, "partial": partial(dispose),
+                            "partial_instance": partial(instance), "nested": nested,
+                            "partialmethod_bound": instance.dispose_partial,
+                            "partialmethod_unbound": partial(Sync.dispose_partial, instance),
+                            "static": Static(), "class": ClassMethod(),
+                            "sync_wrapper": sync_wrapper,
+                            "override_partial": OverridePartial(lazy_metadata),
+                            "no_dynamic_lookup": NoDynamicLookup(),
+                            "opaque_descriptor": WithDescriptor(),
+                        }[form]
+                        registration = self.owned(producer, disposer)
+                        app = self._r2_compose(registration, guard=guard)
+                        self.assertEqual((calls, created, bodies, attempts, bindings), ([], [], [], [], []))
+                        with warnings.catch_warnings(record=True) as observed:
+                            warnings.simplefilter("always", RuntimeWarning)
+                            if abandoned:
+                                task = self.start(self.invoke(registration, guard=guard))
+                                await self.until(hold.entered.is_set)
+                                self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CREATED)
+                                await self.cancel(task)
+                                self.assertEqual(self.policy.remaining.security_remaining, 1)
+                                self.assertEqual(attempts, [])
+                                hold.close()
+                                await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                                 and registration.acknowledgements.snapshot()["disposed"] == 1)
+                                self.assertEqual(attempts, [self.loop_thread])
+                                self.assertEqual(bodies, [])
+                                self.snapshot(registration, published=1, pending=0, claimed=0,
+                                              disposal_attempts=1, disposed=1, unresolved=0)
+                            else:
+                                protected = []
+
+                                @app.get(PATH)
+                                @app.post(MUTATE)
+                                async def endpoint():
+                                    protected.append(True)
+                                    return {}
+
+                                async with httpx.AsyncClient(
+                                    transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                ) as client:
+                                    response = await client.request("POST" if guard else "GET", MUTATE if guard else PATH)
+                                self.assertEqual(response.status_code, 200)
+                                self.assertEqual(protected, [True])
+                                self.assertEqual(bodies, [self.loop_thread])
+                                self.assertEqual(attempts, [])
+                                self.snapshot(registration, published=1, pending=0, claimed=1,
+                                              disposal_attempts=0, disposed=0, unresolved=0)
+                            self.assertEqual(len(calls), 1)
+                            self.assertNotEqual(calls[0], self.loop_thread)
+                            self.assertEqual(len(created), 1)
+                            self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+                            self.assertEqual(bindings, [self.loop_thread] if abandoned and form == "opaque_descriptor" else [])
+                            self.assertEqual(self.policy.remaining.security_remaining, 0)
+                            self.assertFalse(any("was never awaited" in str(w.message) for w in observed))
+
+    async def test_r2_generator_based_owned_result_with_explicit_sync_adapter(self):
+        for guard in (False, True):
+            for abandoned in (False, True):
+                with self.subTest(guard=guard, abandoned=abandoned):
+                    hold = self.hold() if abandoned else None
+                    answer = True if guard else principal()
+                    created, calls, bodies, attempts = [], [], [], []
+
+                    async def body():
+                        bodies.append(get_ident())
+                        return answer
+
+                    @coroutine
+                    def adapted(inner):
+                        return (yield from inner.__await__())
+
+                    def producer(request):
+                        calls.append(get_ident())
+                        inner = body()
+                        result = adapted(inner)
+                        created.append((result, inner))
+                        if hold is not None:
+                            hold.block()
+                        return result
+
+                    def dispose(value):
+                        attempts.append(get_ident())
+                        result, inner = created[0]
+                        self.assertIs(value, result)
+                        # The known adapter owns both objects. Closing only an
+                        # unstarted generator does not close its native body.
+                        result.close()
+                        inner.close()
+
+                    registration = ProducerRegistration(
+                        producer, ResultPolicy.OWNED_CUSTOM, GeneratorType, partial(dispose),
+                    )
+                    self._r2_compose(registration, guard=guard)
+                    with warnings.catch_warnings(record=True) as observed:
+                        warnings.simplefilter("always", RuntimeWarning)
+                        if abandoned:
+                            task = self.start(self.invoke(registration, guard=guard))
+                            await self.until(hold.entered.is_set)
+                            self.assertEqual(inspect.getgeneratorstate(created[0][0]), inspect.GEN_CREATED)
+                            self.assertEqual(inspect.getcoroutinestate(created[0][1]), inspect.CORO_CREATED)
+                            await self.cancel(task)
+                            self.assertEqual(self.policy.remaining.security_remaining, 1)
+                            hold.close()
+                            await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                             and registration.acknowledgements.snapshot()["disposed"] == 1)
+                            self.assertEqual(attempts, [self.loop_thread])
+                            self.assertEqual(bodies, [])
+                            self.snapshot(registration, published=1, pending=0, claimed=0,
+                                          disposal_attempts=1, disposed=1, unresolved=0)
+                        else:
+                            self.assertIs(await self.invoke(registration, guard=guard), answer)
+                            self.assertEqual(bodies, [self.loop_thread])
+                            self.assertEqual(attempts, [])
+                            self.snapshot(registration, published=1, pending=0, claimed=1,
+                                          disposal_attempts=0, disposed=0, unresolved=0)
+                        self.assertEqual(len(calls), 1)
+                        self.assertNotEqual(calls[0], self.loop_thread)
+                        self.assertEqual(inspect.getgeneratorstate(created[0][0]), inspect.GEN_CLOSED)
+                        self.assertEqual(inspect.getcoroutinestate(created[0][1]), inspect.CORO_CLOSED)
+                        self.assertFalse(any("was never awaited" in str(w.message) for w in observed))
+
+    async def test_r2_valid_sync_disposer_runtime_failures_preserve_original_outcome(self):
+        for guard in (False, True):
+            for failure in ("raise", "return"):
+                for trigger in ("cancel", "claim_error"):
+                    with self.subTest(guard=guard, failure=failure, trigger=trigger):
+                        hold = self.hold() if trigger == "cancel" else None
+                        created, calls, attempts, bodies = [], [], [], []
+                        original = LookupError("controlled claim failure")
+
+                        async def body():
+                            bodies.append(True)
+                            return True if guard else principal()
+
+                        def producer(request):
+                            calls.append(get_ident())
+                            value = OwnedWrapper(body())
+                            created.append(value)
+                            if hold is not None:
+                                hold.block()
+                            return value
+
+                        def dispose(value):
+                            attempts.append(get_ident())
+                            if failure == "raise":
+                                raise RuntimeError("controlled disposer failure")
+                            return False
+
+                        registration = self.owned(producer, partial(dispose))
+                        self._r2_compose(registration, guard=guard)
+                        try:
+                            if trigger == "cancel":
+                                task = self.start(self.invoke(registration, guard=guard))
+                                await self.until(hold.entered.is_set)
+                                task.cancel("original cancellation")
+                                with self.assertRaises(asyncio.CancelledError) as caught:
+                                    await task
+                                self.assertEqual(caught.exception.args, ("original cancellation",))
+                                self.assertEqual(self.policy.remaining.security_remaining, 1)
+                                hold.close()
+                            else:
+                                with patch.object(_ResultHandoff, "claim", side_effect=original):
+                                    with self.assertRaises(LookupError) as caught:
+                                        await self.invoke(registration, guard=guard)
+                                self.assertIs(caught.exception, original)
+                            await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                             and registration.acknowledgements.snapshot()["unresolved"] == 1)
+                            self.assertEqual(len(calls), 1)
+                            self.assertNotEqual(calls[0], self.loop_thread)
+                            self.assertEqual(attempts, [self.loop_thread])
+                            self.assertEqual(bodies, [])
+                            self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CREATED)
+                            self.snapshot(registration, published=1, pending=0, claimed=0,
+                                          disposal_attempts=1, disposed=0, disposal_failures=1, unresolved=1)
+                        finally:
+                            if hold is not None:
+                                hold.close()
+                            for value in created:
+                                value.body.close()  # Diagnostic fixture cleanup after observation.

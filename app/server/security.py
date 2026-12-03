@@ -4,9 +4,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial, partialmethod
 import inspect
 from threading import Lock
-from types import CoroutineType, FunctionType, GeneratorType, MethodType
+from types import CoroutineType, FunctionType, GeneratorType, MethodType, MethodWrapperType
 from typing import Any, TypeVar
 
 import anyio
@@ -316,6 +317,74 @@ def _native_async_function(operation: Callable[..., Any]) -> bool:
     return type(function) is FunctionType and bool(function.__code__.co_flags & inspect.CO_COROUTINE)
 
 
+def _deferred_disposer(operation: Callable[..., Any]) -> bool:
+    """Recognize declared lazy invocation forms without executing user code.
+
+    Inspect actual Python code and transparent stdlib bindings, not arbitrary
+    __wrapped__ metadata or a custom descriptor's dynamic binding. A genuinely
+    synchronous callable can still violate its declared contract at runtime.
+    """
+    seen: set[int] = set()
+    descriptor = False
+    while operation is not None and id(operation) not in seen:
+        seen.add(id(operation))
+        kind = type(operation)
+        if descriptor:
+            getter = inspect.getattr_static(kind, "__get__", None)
+            if getter is not None and not any(kind is cls for cls in (
+                FunctionType, MethodType, staticmethod, classmethod, partialmethod,
+            )) and not (issubclass(kind, partial) and
+                        getter is inspect.getattr_static(partial, "__get__", None)):
+                # Unknown descriptors may bind to a different callable. Do not
+                # execute their binding or infer behavior from their internals.
+                return False
+        descriptor = False
+        if kind is FunctionType:
+            if operation.__code__.co_flags & (
+                inspect.CO_COROUTINE | inspect.CO_GENERATOR | inspect.CO_ASYNC_GENERATOR
+            ):
+                return True
+            # Python 3.12 does not classify unbound partialmethod wrappers.
+            # Recognize the actual stdlib wrapper code and captured binding,
+            # rather than trusting a user-supplied _partialmethod attribute.
+            if any(operation.__code__ is code
+                   for code in partialmethod._make_unbound_method.__code__.co_consts):
+                binding = operation.__closure__[0].cell_contents
+                if type(binding) is partialmethod:
+                    operation = binding
+                    continue
+            # Retain the explicit markcoroutinefunction rejection. Avoid the
+            # 3.13 inspect partialmethod unwrapping of arbitrary metadata.
+            if inspect.getattr_static(operation, "__partialmethod__", None) is None:
+                return inspect.iscoroutinefunction(operation)
+            return False
+        if kind is MethodType or kind is staticmethod:
+            operation = operation.__func__
+            continue
+        if kind is classmethod:
+            operation = operation.__func__
+            descriptor = True
+            continue
+        if kind is partialmethod:
+            operation = operation.func
+            descriptor = True
+            continue
+        if kind is MethodWrapperType:
+            if operation.__name__ != "__call__":
+                return False
+            operation = operation.__self__
+            continue
+        call = inspect.getattr_static(kind, "__call__", None)
+        if issubclass(kind, partial) and call is partial.__call__:
+            # Bypass a partial subclass's arbitrary attribute lookup; only
+            # follow the underlying function when the native call is retained.
+            operation = partial.func.__get__(operation)
+        else:
+            operation = call
+            descriptor = True
+    return False
+
+
 def _validate_registration(
     operation: Callable[..., Any], registration: ProducerRegistration | None,
 ) -> ProducerRegistration:
@@ -339,8 +408,7 @@ def _validate_registration(
             and not issubclass(owned_type, (CoroutineType, asyncio.Future))
             and (issubclass(owned_type, Awaitable) or owned_type is GeneratorType)
             and callable(disposer)
-            and not inspect.iscoroutinefunction(disposer)
-            and not inspect.iscoroutinefunction(type(disposer).__call__)
+            and not _deferred_disposer(disposer)
             and owner is None
         )
     elif policy is ResultPolicy.BORROWED_FUTURE:
