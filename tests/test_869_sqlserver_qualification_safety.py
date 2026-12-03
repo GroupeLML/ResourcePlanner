@@ -7843,7 +7843,19 @@ class B08ProjectScenarioTests(unittest.TestCase):
     def test_v2b2b4b4_r1_exact_rejected_replay_and_wrong_authorities(self):
         # Reverse only the three bounded compiler edits; prove exact rejected blob
         # identity before executing the old compiler. No Git history/network needed.
-        source=Path(s.__file__).read_bytes()
+        def verified_historical_prefix(raw):
+            prefix=raw[:365928]
+            self.assertEqual(len(prefix),365928)
+            self.assertEqual(self.blob(prefix),"6dcfd9c9b8f7bc3e34bdfcb4b47c6ac1cbc74ed0")
+            return prefix
+
+        complete_source=Path(s.__file__).read_bytes()
+        source=verified_historical_prefix(complete_source)
+        self.assertEqual(verified_historical_prefix(complete_source+b"\n# legitimate later additive source\n"),source)
+        with self.assertRaises(AssertionError):
+            verified_historical_prefix(bytes([source[0]^1])+source[1:]+complete_source[len(source):])
+        with self.assertRaises(AssertionError):
+            verified_historical_prefix(source[:-1])
         old_name=b"ck_projects_operational_responsible_override_version_positive"
         new_name=b"ck_projects_ck_projects_operational_responsible_override_version_positive"
         self.assertEqual(source.count(new_name),1)
@@ -7906,6 +7918,326 @@ class B08ProjectScenarioTests(unittest.TestCase):
             mutation=record["observations"]["inputs"]["hypothetical_mutation"]
             identities.add((mutation["model"],self.digest(mutation["attempted_primary_key"])))
         self.assertEqual(len(identities),15)
+
+
+# C1b.2a-V2b.2b.4b.5: independently fixed ProjectCoManager expectations.
+class B08CoManagerScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (117,"CO-MANAGER-COMPOSITE-PK","PRIMARY_KEY","pk_project_co_managers",("project_id","business_contact_id"),None,34,81,8),
+        (118,"CO-MANAGER-PROJECT-FK","FOREIGN_KEY","fk_project_co_managers_project_id_projects",("project_id",),"projects.id",34,64,4),
+        (119,"CO-MANAGER-CONTACT-FK","FOREIGN_KEY","fk_project_co_managers_business_contact_id_business_contacts",("business_contact_id",),"business_contacts.id",39,69,4),
+        (120,"CO-MANAGER-CREATOR-FK","FOREIGN_KEY","fk_project_co_managers_created_by_user_id_app_users",("created_by_user_id",),"app_users.id",49,76,5),
+    )
+    PK = ("project_id","business_contact_id")
+    FK = {"project_id":("Project","projects.id"),"business_contact_id":("BusinessContact","business_contacts.id"),
+          "created_by_user_id":("AppUser","app_users.id")}
+    SOURCES = {"project_manager_models.py":"09b1cbc9ba2a7ef4062c53800e43649591b643e3",
+               "base.py":"ca47b1c1702451b7518129860f41aaabd086f772",
+               "models.py":"a0ec48d43d74cce84fa833df58d25e1f326d6dc3",
+               "business_contact_models.py":"f9850b9dd6a9611d391c8a0fcf8ded72304fbe95",
+               "identity_models.py":"cfc18df8ea121e832e7156351b2bf423ca3d0c33"}
+    TARGETS = {"projects.id":("models.py",51),"business_contacts.id":("business_contact_models.py",46),
+               "app_users.id":("identity_models.py",66)}
+    MIGRATION = "migrations/versions/0007_project_co_managers.py"
+    MIGRATION_BLOB = "11c390d673f063da1217e6ee3aeca1dde7b7c7da"
+    ENV_BLOB = "a06a207535a58bf0fbc990e3b6157562685017aa"
+    digest = staticmethod(B08UniqueScenarioTests.digest)
+    blob = staticmethod(B08UniqueScenarioTests.blob)
+    uid = staticmethod(B08CoreScenarioTests.uid)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = ["B08-"+r[1] for r in cls.MATRIX]
+        cls.records = [s.compile_b08_co_manager_case(key) for key in cls.keys]
+
+    def test_v2b2b4b5_inventory_sources_and_history(self):
+        specs=s.b08_co_manager_case_specification()
+        self.assertEqual([r["case_id"] for r in specs],self.keys)
+        self.assertEqual([r["namespace"] for r in specs],list(range(117,121)))
+        self.assertEqual(len(s.validate_b08_co_manager_cases(list(reversed(self.records)))),4)
+        inventory=(s.b08_core_case_specification()+s.b08_catalogue_core_case_specification()+
+            s.b08_membership_case_specification()+s.b08_project_case_specification()+specs)
+        self.assertEqual(len(inventory),32)
+        self.assertEqual(len({r["constraint"]["name"] for r in inventory}),28)
+        self.assertEqual({category:sum(r["constraint"]["category"]==category for r in inventory)
+            for category in ("PRIMARY_KEY","FOREIGN_KEY","CHECK","UNIQUE_CONSTRAINT")},
+            dict(PRIMARY_KEY=8,FOREIGN_KEY=11,CHECK=11,UNIQUE_CONSTRAINT=2))
+        for record,(ns,_,category,name,columns,target,line,ml,count) in zip(self.records,self.MATRIX):
+            source=dict(orm=dict(file="app/infrastructure/sql/project_manager_models.py",
+                blob=self.SOURCES["project_manager_models.py"],line=line),
+                naming=dict(file="app/infrastructure/sql/base.py",blob=self.SOURCES["base.py"],line=10),
+                migration=dict(file=self.MIGRATION,blob=self.MIGRATION_BLOB,line=ml,mssql_name_finalized=True,
+                    mssql_rendered_constraint_name=name,mssql_rendering_authority="OFFLINE_MIGRATION_DDL",
+                    environment=dict(file="migrations/env.py",blob=self.ENV_BLOB,line=23)))
+            if target:
+                file,target_line=self.TARGETS[target]
+                source["target"]=dict(file="app/infrastructure/sql/"+file,blob=self.SOURCES[file],line=target_line)
+            self.assertEqual(record["constraint"],dict(model="ProjectCoManager",table="project_co_managers",
+                category=category,name=name,columns=list(columns),target=target,predicate=None,source=source))
+            self.assertEqual(record["namespace"],ns)
+            self.assertEqual(len(record["managed_slice"]["rows"]),count)
+            self.assertEqual((record["fixture"],record["tier"],record["disposition"],record["physical_status"]),
+                (None,None,"BLOCKED","NOT_RUN"))
+            evidence=record["observations"]["evidence_references"]
+            self.assertEqual([e["test_method"] for e in evidence],["test_r1a_07_actual_orm_metadata_inventory",
+                "test_r1a_02_f01_nullable_and_owned_graph_edges","test_r1a_10_composite_and_logical_parent_views"])
+            for e in evidence:
+                self.assertEqual(e["source_blob"],"874c955132c90b3a8e19e466d40257000ae0ed47")
+                self.assertEqual(e["correspondence"],"ANALOGOUS_BEHAVIOR_ONLY")
+                self.assertIs(e["exact_case_executed"],False)
+                self.assertEqual(e["execution"],dict(source_head="52f2c15cc93729e73ce4cb6fbfe4097e1d7f7025",
+                    workflow_number=3319,run_id=46978489354,job_id=143812740273,attempt=1,outcome="PASS",
+                    environment="ORM_METADATA" if e is evidence[0] else "OFFLINE"))
+            self.assertEqual(s.canonical(record),s.canonical(s.compile_b08_co_manager_case(record["case_id"])))
+        for bad in (self.records[:-1],self.records+[self.records[0]],self.records[:-1]+[self.records[0]]):
+            with self.assertRaisesRegex(s.SafetyError,"B08_CO_MANAGER_CASE_INVENTORY"):
+                s.validate_b08_co_manager_cases(bad)
+
+    def test_v2b2b4b5_namespace_and_key_accounting(self):
+        samples=set()
+        for ns in range(117,121):
+            for slot in list(range(1,100))+[999999999]:
+                value=s._b08_core_uuid(ns,slot)
+                self.assertEqual(value,self.uid(ns,slot))
+                self.assertNotIn(value,samples)
+                samples.add(value)
+        self.assertEqual(len(samples),400)
+        for ns,slot in ((True,1),(88,1),(121,1),(117.0,1),(117,True),(117,0),(117,1000000000),(117,1.0)):
+            with self.assertRaisesRegex(s.SafetyError,"B08_CORE_NAMESPACE"):
+                s._b08_core_uuid(ns,slot)
+        starting=set(); combined=set(); scalars=set()
+        for record in self.records:
+            for row in record["managed_slice"]["rows"]:
+                identity=row["identity"]
+                key=(identity["model"],self.digest(identity["key"]))
+                self.assertNotIn(key,starting)
+                starting.add(key); combined.add(key)
+                scalars.update(identity["key"].values())
+            m=record["observations"]["inputs"]["hypothetical_mutation"]
+            combined.add((m["model"],self.digest(m["attempted_primary_key"])))
+            scalars.update(m["attempted_primary_key"].values())
+            if m["missing_target"]:
+                scalars.add(m["missing_target"]["value"])
+        self.assertEqual((len(starting),len(combined),len(scalars)),(21,24,18))
+
+    def test_v2b2b4b5_complete_images_and_graph(self):
+        stamp="2030-01-01T00:00:00Z"
+        for r in self.records:
+            ns=r["namespace"]; uid=lambda slot:self.uid(ns,slot)
+            prefix="Q869-B"+str(ns)
+            expected={}
+            def add(model,values,keys):
+                identity=dict(model=model,key={c:values[c] for c in keys})
+                refs=[dict(column=c,target_column="id",kind="PHYSICAL",identity=dict(model=parent,key=dict(id=values[c])))
+                    for c,(parent,_) in self.FK.items()] if model=="ProjectCoManager" else []
+                expected[self.digest(identity)]=dict(identity=identity,values=values,
+                    alternate_keys=[dict(number=values["number"])] if model=="Project" else [],collision_keys=[],
+                    references=refs,expected_row_digest=self.digest(dict(schema_version=3,model=model,values=values)))
+            for slot in ([1,4] if ns in (117,120) else [1]):
+                add("Project",dict(id=uid(slot),erp_external_id=None,number=prefix+"-P"+str(slot),
+                    name=prefix+"-project"+str(slot),client=None,project_manager_external_id=None,
+                    project_manager_name=None,project_manager_contact_id=None,operational_responsible_override_contact_id=None,
+                    operational_responsible_override_version=1,co_managers_version=1,status="active",created_at=stamp,updated_at=stamp),["id"])
+            for slot in ([2,5] if ns==117 else [2]):
+                add("BusinessContact",dict(id=uid(slot),display_name=prefix+"-C"+str(slot),email=None,phone=None,
+                    active=True,source="LOCAL",external_system=None,external_entity=None,external_id=None,version=1,
+                    created_at=stamp,updated_at=stamp),["id"])
+            add("AppUser",dict(id=uid(3),display_name=prefix+"-U3",email=None,active=True,issuer=None,subject=None,
+                employee_external_id=None,erp_user_id=None,business_contact_id=None,roles_json="[]",created_at=stamp,updated_at=stamp),["id"])
+            for p,c in ([(1,2),(4,2),(1,5)] if ns==117 else [(1,2)]):
+                add("ProjectCoManager",dict(project_id=uid(p),business_contact_id=uid(c),created_at=stamp,
+                    created_by_user_id=uid(3)),self.PK)
+            start=r["managed_slice"]
+            self.assertEqual({self.digest(row["identity"]):row for row in start["rows"]},expected)
+            order=start["setup_order"]
+            self.assertEqual(order,[row["identity"] for row in start["rows"]])
+            self.assertEqual(start["cleanup_order"],list(reversed(order)))
+            for row in start["rows"]:
+                for ref in row["references"]:
+                    self.assertLess(order.index(ref["identity"]),order.index(row["identity"]))
+            self.assertEqual(start["resource_multiplicity"],[])
+            self.assertEqual(start["state_digest"],self.digest({k:v for k,v in start.items() if k!="state_digest"}))
+
+    def test_v2b2b4b5_attempt_isolation_and_recovery(self):
+        for r in self.records:
+            ns=r["namespace"]; uid=lambda slot:self.uid(ns,slot); pk=ns==117
+            obs=r["observations"]; m=obs["inputs"]["hypothetical_mutation"]; controls=obs["inputs"]["controls"]; e=obs["expectation"]
+            missing_col={117:None,118:"project_id",119:"business_contact_id",120:"created_by_user_id"}[ns]
+            expected=dict(project_id=uid(4 if ns==120 else 1),business_contact_id=uid(2),
+                created_by_user_id=uid(3),created_at="2030-01-01T00:00:00Z")
+            if missing_col:
+                expected[missing_col]=uid(9)
+            self.assertEqual(m["values"],expected)
+            primary={c:expected[c] for c in self.PK}
+            self.assertEqual(m["attempted_primary_key"],primary)
+            self.assertEqual(m["primary_key_columns"],list(self.PK))
+            self.assertEqual(m["ordered_primary_key_values"],[primary[c] for c in self.PK])
+            identities=r["managed_slice"]["setup_order"]
+            self.assertEqual(dict(model="ProjectCoManager",key=primary) in identities,pk)
+            refs=[]
+            for col,(model,target) in self.FK.items():
+                identity=dict(model=model,key=dict(id=expected[col]))
+                self.assertEqual(identity in identities,col!=missing_col)
+                if col!=missing_col:
+                    refs.append(dict(column=col,target_column="id",kind="PHYSICAL",identity=identity,independent_validity_required=True))
+            self.assertEqual(m["valid_attempt_references"],refs)
+            self.assertEqual(m["missing_target"],None if pk else dict(column=missing_col,target=self.FK[missing_col][1],value=uid(9),
+                absence_required=True,independent_before_attempt=True,independent_after_rollback=True,no_namespace_inference=True))
+            self.assertEqual(controls["sharing_one_component_valid_keys"],[dict(project_id=uid(4),business_contact_id=uid(2)),
+                dict(project_id=uid(1),business_contact_id=uid(5))] if pk else [])
+            self.assertIs(controls["individual_component_unique"],False)
+            self.assertEqual(controls["contact_project_index"],dict(name="ix_project_co_managers_contact_project",
+                columns=["business_contact_id","project_id"],unique=False,constraint_authority=False))
+            self.assertEqual(m["conflicting_primary_key"],primary if pk else None)
+            self.assertEqual(e["conflicting_primary_key"],primary if pk else None)
+            self.assertEqual(e["absent_attempted_primary_key"],None if pk else primary)
+            self.assertEqual((e["independent_anchor_unchanged_required"],e["independent_absence_required"]),(pk,not pk))
+            self.assertEqual(e["preserved_starting_row_digests"],[row["expected_row_digest"] for row in r["managed_slice"]["rows"]])
+            self.assertEqual(e["pre_attempt_verification"]["exact_deployed_constraint"],dict(dialect="mssql",
+                table="project_co_managers",name=r["constraint"]["name"],columns=r["constraint"]["columns"],target=r["constraint"]["target"],
+                predicate=None,independent_verification_required=True,verified=False,mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS"))
+            self.assertEqual(m["attempts_per_transaction"],1)
+            self.assertIsNone(m["grant"])
+            for key in ("owned","executable","actual_execution"):
+                self.assertIs(m[key],False)
+            for key in ("commit_allowed","actual_rollback_verified","actual_preservation_verified","automatic_retry","fallback",
+                        "destructive_recovery","constraint_disabling_allowed","physical_ownership","deployed_constraint_binding_verified","operational_authority"):
+                self.assertIs(e[key],False)
+            for key in ("rollback_required","mssql_rejection_required","actual_engine_constraint_identity_required",
+                        "independent_starting_rows_unchanged_required","independent_nonfixture_preservation_required"):
+                self.assertIs(e[key],True)
+            self.assertEqual(e["wrong_constraint_or_unexpected_success"],"STOP_AND_ROLLBACK")
+            self.assertEqual(e["uncertain_disposition"],"STOP_RETAIN_RECOVERY_OBLIGATIONS")
+            self.assertEqual(obs["input_digest"],self.digest(obs["inputs"]))
+            self.assertEqual(obs["expectation_digest"],self.digest(e))
+
+    def test_v2b2b4b5_rehashed_semantic_negatives(self):
+        def reject(record,change):
+            wrong=copy.deepcopy(record); change(wrong)
+            start=wrong["managed_slice"]
+            start["state_digest"]=self.digest({k:v for k,v in start.items() if k!="state_digest"})
+            obs=wrong["observations"]
+            obs["input_digest"]=self.digest(obs["inputs"]); obs["expectation_digest"]=self.digest(obs["expectation"])
+            with self.assertRaisesRegex(s.SafetyError,"B08_CO_MANAGER_CASE_MISMATCH"):
+                s.validate_b08_co_manager_case(wrong)
+        def m(r): return r["observations"]["inputs"]["hypothetical_mutation"]
+        def c(r): return r["observations"]["inputs"]["controls"]
+        def e(r): return r["observations"]["expectation"]
+        for record in self.records:
+            for change in (lambda r:m(r)["primary_key_columns"].reverse(),lambda r:m(r)["ordered_primary_key_values"].reverse(),
+                lambda r:m(r)["attempted_primary_key"].pop("business_contact_id"),lambda r:c(r).update(individual_component_unique=True),
+                lambda r:c(r)["contact_project_index"].update(unique=True,constraint_authority=True),
+                lambda r:m(r)["values"].update(created_by_user_id=m(r)["values"]["business_contact_id"]),
+                lambda r:m(r)["valid_attempt_references"][0]["identity"]["key"].update(id=self.uid(r["namespace"],99)),
+                lambda r:e(r)["pre_attempt_verification"]["exact_deployed_constraint"].update(verified=True),
+                lambda r:e(r)["pre_attempt_verification"]["exact_deployed_constraint"].update(name="ix_project_co_managers_contact_project"),
+                lambda r:e(r).update(rollback_required=False),lambda r:e(r).update(commit_allowed=True),
+                lambda r:e(r).update(wrong_constraint_or_unexpected_success="CONTINUE"),
+                lambda r:e(r).update(uncertain_disposition="CONTINUE"),lambda r:e(r).update(automatic_retry=True),
+                lambda r:e(r).update(independent_nonfixture_preservation_required=False),
+                lambda r:e(r)["independent_verification"].update(cleanup_and_recovery_disposition_must_be_verified=False),
+                lambda r:m(r).update(executable=True),lambda r:r.update(tier="T1"),lambda r:r.update(fixture={})):
+                reject(record,change)
+        reject(self.records[0],lambda r:r["constraint"]["columns"].reverse())
+        reject(self.records[0],lambda r:c(r).update(sharing_one_component_valid_keys=[]))
+        reject(self.records[0],lambda r:e(r).update(independent_absence_required=True,independent_anchor_unchanged_required=False))
+        for record in self.records[1:]:
+            reject(record,lambda r:r["constraint"].update(target="resources.id"))
+            reject(record,lambda r:m(r)["missing_target"].update(column="created_at"))
+            reject(record,lambda r:m(r)["missing_target"].update(value=self.uid(r["namespace"],3)))
+            reject(record,lambda r:e(r).update(independent_absence_required=False,independent_anchor_unchanged_required=True))
+
+    def test_v2b2b4b5_actual_orm_and_offline_migration(self):
+        from app.infrastructure.sql import Base
+        from sqlalchemy import ForeignKeyConstraint, PrimaryKeyConstraint, UniqueConstraint
+        root=Path(s.__file__).resolve().parents[1]
+        for file,sha in self.SOURCES.items():
+            self.assertEqual(self.blob((root/"app/infrastructure/sql"/file).read_bytes()),sha)
+        self.assertEqual(self.blob((root/self.MIGRATION).read_bytes()),self.MIGRATION_BLOB)
+        self.assertEqual(self.blob((root/"migrations/env.py").read_bytes()),self.ENV_BLOB)
+        self.assertEqual(Base.metadata.naming_convention["pk"],"pk_%(table_name)s")
+        self.assertEqual(Base.metadata.naming_convention["fk"],"fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s")
+        table=Base.metadata.tables["project_co_managers"]
+        self.assertEqual(list(table.columns.keys()),["project_id","business_contact_id","created_at","created_by_user_id"])
+        self.assertTrue(all(not col.nullable for col in table.columns))
+        self.assertIsNotNone(table.c.created_at.server_default)
+        self.assertIsInstance(table.primary_key,PrimaryKeyConstraint)
+        self.assertEqual((table.primary_key.name,tuple(table.primary_key.columns.keys())),(self.MATRIX[0][3],self.PK))
+        self.assertEqual({(con.name,tuple(con.columns.keys()),tuple(f.target_fullname for f in con.elements))
+            for con in table.constraints if isinstance(con,ForeignKeyConstraint)},
+            {(name,columns,(target,)) for _,_,_,name,columns,target,_,_,_ in self.MATRIX[1:]})
+        self.assertEqual(len(table.constraints),4)
+        self.assertFalse(any(isinstance(con,UniqueConstraint) for con in table.constraints))
+        index,=table.indexes
+        self.assertEqual((index.name,tuple(index.columns.keys()),index.unique),("ix_project_co_managers_contact_project",
+            ("business_contact_id","project_id"),False))
+        result=subprocess.run([sys.executable,"-m","alembic","upgrade","0006_asset_requirement_origins:0007_project_co_managers","--sql"],
+            cwd=root,env=dict(os.environ,RESOURCEPLANNER_DATABASE_URL="mssql+pyodbc://"),
+            capture_output=True,text=True,timeout=90,check=True)
+        sql=result.stdout
+        table_sql=sql.split("CREATE TABLE project_co_managers (",1)[1].split(");",1)[0]
+        normalized=" ".join(table_sql.split())
+        for line in ("project_id VARCHAR(36) NOT NULL","business_contact_id VARCHAR(36) NOT NULL",
+                     "created_at DATETIMEOFFSET NOT NULL DEFAULT CURRENT_TIMESTAMP","created_by_user_id VARCHAR(36) NOT NULL"):
+            self.assertIn(line,normalized)
+        self.assertEqual(normalized.count("CONSTRAINT "),4)
+        self.assertIn("CONSTRAINT pk_project_co_managers PRIMARY KEY (project_id, business_contact_id)",normalized)
+        for _,_,_,name,columns,target,_,_,_ in self.MATRIX[1:]:
+            dest,col=target.split(".")
+            self.assertIn("CONSTRAINT "+name+" FOREIGN KEY("+columns[0]+") REFERENCES "+dest+" ("+col+")",normalized)
+        self.assertNotIn("UNIQUE",normalized)
+        self.assertIn("CREATE INDEX ix_project_co_managers_contact_project ON project_co_managers (business_contact_id, project_id);",sql)
+        for record in self.records:
+            name=record["constraint"]["name"]
+            self.assertIn("CONSTRAINT "+name+" ",normalized)
+            self.assertEqual(record["constraint"]["source"]["migration"]["mssql_rendered_constraint_name"],name)
+
+    def test_v2b2b4b5_preserve_119_records_and_predecessor_source(self):
+        source=Path(s.__file__).read_bytes()
+        parent=source[:365928]
+        self.assertEqual(len(parent),365928)
+        self.assertEqual(self.blob(parent),"6dcfd9c9b8f7bc3e34bdfcb4b47c6ac1cbc74ed0")
+        test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4b.5: independently fixed ProjectCoManager expectations.")
+        self.assertTrue(marker)
+        correction=b'        def verified_historical_prefix(raw):\n            prefix=raw[:365928]\n            self.assertEqual(len(prefix),365928)\n            self.assertEqual(self.blob(prefix),"6dcfd9c9b8f7bc3e34bdfcb4b47c6ac1cbc74ed0")\n            return prefix\n\n        complete_source=Path(s.__file__).read_bytes()\n        source=verified_historical_prefix(complete_source)\n        self.assertEqual(verified_historical_prefix(complete_source+b"\\n# legitimate later additive source\\n"),source)\n        with self.assertRaises(AssertionError):\n            verified_historical_prefix(bytes([source[0]^1])+source[1:]+complete_source[len(source):])\n        with self.assertRaises(AssertionError):\n            verified_historical_prefix(source[:-1])\n'
+        original=b'        source=Path(s.__file__).read_bytes()\n'
+        self.assertEqual(test_parent.count(correction),1)
+        reconstructed=test_parent.replace(correction,original,1)+b'\n\nif __name__ == "__main__":\n    unittest.main()\n'
+        self.assertEqual(self.blob(reconstructed),"874c955132c90b3a8e19e466d40257000ae0ed47")
+        namespace={"__name__":"q869_4b5_parent","__file__":s.__file__}
+        exec(compile(parent,"q869_4b5_parent","exec"),namespace)
+        groups = (
+            ("compile_c08_scenario_case", ("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK"), ("2030-01-07",)),
+            ("compile_b06_b11_scenario_case", [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row], ()),
+            ("compile_b01_b03_b04_scenario_case", [f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes], ()),
+            ("compile_b05_scenario_case", ["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED], ()),
+            ("compile_b02_positive_case", ["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES], ()),
+            ("compile_b02_fault_case", ["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX], ()),
+            ("compile_b02_final_case", list(B02FinalScenarioCompilerTests.CASES), ()),
+            ("compile_b07_case", ["B07-"+row[1] for row in B07ComparisonScenarioTests.MATRIX], ()),
+            ("compile_b07_population_case", ["B07-"+row[1] for row in B07PopulationScenarioTests.MATRIX], ()),
+            ("compile_b08_unique_case", ["B08-"+row[1] for row in B08UniqueScenarioTests.MATRIX], ()),
+            ("compile_b08_core_case", ["B08-"+row[1] for row in B08CoreScenarioTests.MATRIX], ()),
+            ("compile_b08_catalogue_core_case", ["B08-"+row[1] for row in B08CatalogueCoreScenarioTests.MATRIX], ()),
+            ("compile_b08_membership_case", ["B08-"+row[1] for row in B08MembershipScenarioTests.MATRIX], ()),
+            ("compile_b08_project_case", ["B08-"+row[1] for row in B08ProjectScenarioTests.MATRIX], ()))
+        self.assertEqual(sum(len(keys) for _,keys,_ in groups),119)
+        self.assertEqual(sum(len(keys) for _,keys,_ in groups)+len(self.records),123)
+        new_keys=set()
+        for record in self.records:
+            for row in record["managed_slice"]["rows"]:
+                new_keys.update(row["identity"]["key"].values())
+            m=record["observations"]["inputs"]["hypothetical_mutation"]
+            new_keys.update(m["attempted_primary_key"].values())
+            if m["missing_target"]:
+                new_keys.add(m["missing_target"]["value"])
+        self.assertEqual(len(new_keys),18)
+        for name,keys,args in groups:
+            for key in keys:
+                previous=s.canonical(namespace[name](key,*args))
+                self.assertEqual(previous,s.canonical(getattr(s,name)(key,*args)))
+                for value in new_keys:
+                    self.assertNotIn(json.dumps(value).encode("ascii"),previous)
 
 
 if __name__ == "__main__":

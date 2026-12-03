@@ -6111,3 +6111,201 @@ def validate_b08_project_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_PROJECT_CASE_INVENTORY")
     return [validate_b08_project_case(found[key]) for key in keys]
+
+# C1b.2a-V2b.2b.4b.5: ProjectCoManager constraint rejection specifications.
+_B08_CO_MANAGER_CASES = (
+    (117, "CO-MANAGER-COMPOSITE-PK", "PRIMARY_KEY", "pk_project_co_managers", ("project_id", "business_contact_id"), None, 34, 81),
+    (118, "CO-MANAGER-PROJECT-FK", "FOREIGN_KEY", "fk_project_co_managers_project_id_projects", ("project_id",), "projects.id", 34, 64),
+    (119, "CO-MANAGER-CONTACT-FK", "FOREIGN_KEY", "fk_project_co_managers_business_contact_id_business_contacts", ("business_contact_id",), "business_contacts.id", 39, 69),
+    (120, "CO-MANAGER-CREATOR-FK", "FOREIGN_KEY", "fk_project_co_managers_created_by_user_id_app_users", ("created_by_user_id",), "app_users.id", 49, 76),
+)
+_B08_CO_MANAGER_PARENTS = (
+    ("project_id", "Project", "projects.id", "models.py", "a0ec48d43d74cce84fa833df58d25e1f326d6dc3", 51),
+    ("business_contact_id", "BusinessContact", "business_contacts.id", "business_contact_models.py", "f9850b9dd6a9611d391c8a0fcf8ded72304fbe95", 46),
+    ("created_by_user_id", "AppUser", "app_users.id", "identity_models.py", "cfc18df8ea121e832e7156351b2bf423ca3d0c33", 66),
+)
+
+
+def b08_co_manager_case_specification():
+    result = []
+    for ns, suffix, category, name, columns, target, line, migration_line in _B08_CO_MANAGER_CASES:
+        source = dict(orm=dict(file="app/infrastructure/sql/project_manager_models.py",
+            blob="09b1cbc9ba2a7ef4062c53800e43649591b643e3", line=line),
+            naming=dict(file="app/infrastructure/sql/base.py", blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+            migration=dict(file="migrations/versions/0007_project_co_managers.py",
+                blob="11c390d673f063da1217e6ee3aeca1dde7b7c7da", line=migration_line,
+                mssql_name_finalized=True, mssql_rendered_constraint_name=name,
+                mssql_rendering_authority="OFFLINE_MIGRATION_DDL",
+                environment=dict(file="migrations/env.py", blob="a06a207535a58bf0fbc990e3b6157562685017aa", line=23)))
+        if target:
+            _, _, _, file, blob, target_line = next(p for p in _B08_CO_MANAGER_PARENTS if p[2] == target)
+            source["target"] = dict(file="app/infrastructure/sql/"+file, blob=blob, line=target_line)
+        result.append(dict(case_id="B08-"+suffix, scenario="B08", namespace=ns,
+            sequence=["S", "REJECT", "ROLLBACK", "V"], obligation_source="RUNBOOK_B08",
+            evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC", tier=None, disposition="BLOCKED",
+            physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS), constraint=dict(model="ProjectCoManager",
+                table="project_co_managers", category=category, name=name, columns=list(columns),
+                target=target, predicate=None, source=source)))
+    return result
+
+
+def _b08_co_manager_project(ns, slot):
+    require(type(ns) is int and 117 <= ns <= 120 and type(slot) is int and slot in (1, 4),
+            "B08_CO_MANAGER_NAMESPACE")
+    prefix = f"Q869-B{ns:03d}"
+    stamp = "2030-01-01T00:00:00Z"
+    return dict(id=_b08_core_uuid(ns, slot), erp_external_id=None,
+        number=f"{prefix}-P{slot}", name=f"{prefix}-project{slot}", client=None,
+        project_manager_external_id=None, project_manager_name=None, project_manager_contact_id=None,
+        operational_responsible_override_contact_id=None, operational_responsible_override_version=1,
+        co_managers_version=1, status="active", created_at=stamp, updated_at=stamp)
+
+
+def _b08_co_manager_history():
+    methods = (("test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS", "ORM_METADATA"),
+        ("test_r1a_02_f01_nullable_and_owned_graph_edges", "OFFLINE_NULLABLE_OWNERSHIP", "OFFLINE"),
+        ("test_r1a_10_composite_and_logical_parent_views", "OFFLINE_COMPOSITE_PHYSICAL_LOGICAL_REFERENCE_VIEWS", "OFFLINE"))
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py",
+        source_blob="874c955132c90b3a8e19e466d40257000ae0ed47", test_class="QualificationSafetyTests",
+        test_method=method, scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="52f2c15cc93729e73ce4cb6fbfe4097e1d7f7025", workflow_number=3319,
+            run_id=46978489354, job_id=143812740273, attempt=1, outcome="PASS", environment=environment))
+        for method, scope, environment in methods]
+
+
+def compile_b08_co_manager_case(case_id):
+    require(type(case_id) is str, "B08_CO_MANAGER_CASE_IDENTITY")
+    spec = next((r for r in b08_co_manager_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_CO_MANAGER_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, category = constraint["model"], constraint["category"]
+    pk = category == "PRIMARY_KEY"
+    uid = lambda slot: _b08_core_uuid(ns, slot)
+    rows = [_bmp_row("Project", _b08_co_manager_project(ns, 1)),
+        _bmp_row("BusinessContact", _b08_core_values(ns, "BusinessContact", 2)),
+        _bmp_row("AppUser", _b08_core_values(ns, "AppUser", 3))]
+    if ns in (117, 120):
+        rows.append(_bmp_row("Project", _b08_co_manager_project(ns, 4)))
+    if pk:
+        rows.append(_bmp_row("BusinessContact", _b08_core_values(ns, "BusinessContact", 5)))
+    parents = {row["values"]["id"]: row for row in rows}
+    stamp = "2030-01-01T00:00:00Z"
+    anchor = dict(project_id=uid(1), business_contact_id=uid(2), created_at=stamp, created_by_user_id=uid(3))
+    valid_links = [anchor]
+    if pk:
+        valid_links.extend([dict(anchor, project_id=uid(4)), dict(anchor, business_contact_id=uid(5))])
+    for values in valid_links:
+        references = [_b_identity_reference(col, parents[values[col]]) for col, *_ in _B08_CO_MANAGER_PARENTS]
+        rows.append(_bmp_row(model, values, references))
+    attempted = dict(anchor)
+    missing = None
+    if not pk:
+        column = constraint["columns"][0]
+        attempted[column] = uid(9)
+        if ns == 120:
+            attempted["project_id"] = uid(4)
+        missing = dict(column=column, target=constraint["target"], value=uid(9), absence_required=True,
+            independent_before_attempt=True, independent_after_rollback=True, no_namespace_inference=True)
+    graph, order, collisions = reconcile_managed_graph(rows)
+    require(not collisions, "B08_CO_MANAGER_MULTIPLICITY")
+
+    def lookup(kind, identity):
+        key = row_key(dict(model=kind, key={MODELS[kind][1][0]: identity}))
+        require(key in graph, "UNOWNED_REFERENCE")
+        return graph[key][1]
+
+    for kind, raw, _ in graph.values():
+        validate_model_profile(kind, raw, lookup, scenarios=("B08",))
+    starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+        setup_order=[graph[k][2]["identity"] for k in order],
+        cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+    starting["state_digest"] = digest(starting)
+    normalize_managed_values(model, attempted)
+    validate_model_profile(model, attempted, lookup, scenarios=("B08",))
+    identity = derived_identity(model, attempted)
+    require((row_key(identity) in graph) == pk, "B08_CO_MANAGER_PK_SCOPE")
+    require(not derived_alternate_keys(model, attempted) and not derived_collision_keys(model, attempted),
+            "B08_CO_MANAGER_ALTERNATE_SCOPE")
+    valid_attempt_references = []
+    for col, (parent, target_column, kind) in relationship_targets(model).items():
+        require(kind == "PHYSICAL", "B08_CO_MANAGER_REFERENCE")
+        parent_identity = dict(model=parent, key={target_column: attempted[col]})
+        if missing and col == missing["column"]:
+            require(row_key(parent_identity) not in graph, "B08_CO_MANAGER_MISSING_TARGET")
+        else:
+            lookup(parent, attempted[col])
+            valid_attempt_references.append(dict(column=col, target_column=target_column,
+                kind=kind, identity=parent_identity, independent_validity_required=True))
+    primary = identity["key"]
+    columns = list(MODELS[model][1])
+    require(columns == ["project_id", "business_contact_id"], "B08_CO_MANAGER_PK_ORDER")
+    controls = dict(valid_primary_keys=starting["setup_order"], required_references=valid_attempt_references,
+        ordered_composite_primary_key=columns, individual_component_unique=False,
+        sharing_one_component_valid_keys=[derived_identity(model, v)["key"] for v in valid_links[1:]],
+        contact_project_index=dict(name="ix_project_co_managers_contact_project",
+            columns=["business_contact_id", "project_id"], unique=False, constraint_authority=False),
+        creator_independent_identity_required=True, nullable_columns=[],
+        independent_collision_and_comparison_required=True, deployed_comparison_verified=False)
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted,
+        complete_values=True, intended_constraint=constraint["name"], attempted_primary_key=primary,
+        primary_key_columns=columns, ordered_primary_key_values=[primary[c] for c in columns],
+        conflicting_primary_key=primary if pk else None, missing_target=missing,
+        valid_attempt_references=valid_attempt_references, conflicting_unique_anchor=None,
+        attempts_per_transaction=1, owned=False, executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=category, intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=True,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True,
+            competing_constraints_valid_required=True, fixture_anchor_ownership_required=pk,
+            unique_anchor_ownership_required=False, attempted_primary_key_absence_required=not pk,
+            missing_target_absence_required=missing is not None,
+            valid_attempt_references_independently_verified_required=True, no_namespace_inference=True,
+            exact_deployed_constraint=dict(dialect="mssql", table=constraint["table"], name=constraint["name"],
+                columns=constraint["columns"], target=constraint["target"], predicate=None,
+                independent_verification_required=True, verified=False,
+                mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS")),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True,
+        wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None, error_number=None, error_message=None, transaction_result=None,
+        commit_allowed=False, rollback_required=True, actual_rollback_verified=False,
+        independent_absence_required=not pk, absent_attempted_primary_key=None if pk else primary,
+        independent_anchor_unchanged_required=pk, conflicting_primary_key=primary if pk else None,
+        independent_unique_anchor_unchanged_required=False, conflicting_unique_anchor=None,
+        independent_starting_rows_unchanged_required=True,
+        preserved_starting_row_digests=[r["expected_row_digest"] for r in starting["rows"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table=constraint["table"], attempted_primary_key_absent=not pk,
+            conflicting_anchor_present_and_unchanged=pk, unique_anchor_present_and_unchanged=False,
+            valid_attempt_references_unchanged_required=True, no_additional_attempted_effects=True,
+            complete_conflict_and_incoming_reference_scope_required=True,
+            nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+            verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        constraint_disabling_allowed=False, uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+        physical_ownership=False, deployed_constraint_binding_verified=False, operational_authority=False,
+        resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+            expectation_digest=digest(expectation), evidence_references=_b08_co_manager_history()))))
+
+
+def validate_b08_co_manager_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_CO_MANAGER_CASE_IDENTITY")
+    expected = compile_b08_co_manager_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_CO_MANAGER_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_co_manager_cases(candidates):
+    require(type(candidates) is list, "B08_CO_MANAGER_CASE_INVENTORY")
+    keys = ["B08-"+row[1] for row in _B08_CO_MANAGER_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_CO_MANAGER_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_CO_MANAGER_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_CO_MANAGER_CASE_INVENTORY")
+    return [validate_b08_co_manager_case(found[key]) for key in keys]
