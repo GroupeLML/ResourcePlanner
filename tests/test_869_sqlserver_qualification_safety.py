@@ -8441,6 +8441,36 @@ class B08TaskScenarioTests(unittest.TestCase):
         self.assertIn("TASK_ERP_TASK_ID_MUST_REMAIN_NULL_IN_REVIEWED_PROFILE",inputs["controls"]["prerequisites"]); self.assertIn("INDEPENDENT_ERP_LINKED_TASK_PROFILE_AND_PROVENANCE_AUTHORITY_REQUIRED",inputs["controls"]["prerequisites"])
         ordinary=next(row["values"] for row in self.by_ns[121]["managed_slice"]["rows"] if row["identity"]["model"]=="TaskCatalogEntry")
         with self.assertRaisesRegex(s.SafetyError,"UNSUPPORTED_VALUE"): s.validate_model_profile("TaskCatalogEntry",dict(ordinary,erp_task_id="Q869-B123-ERP-A"),None,scenarios=("B08",))
+        controls=inputs["controls"]; filtered=controls["filtered_index"]
+        anchor=dict(model="TaskCatalogEntry",key={"id":self.uid(123,6)})
+        self.assertEqual((c["name"],c["columns"],c["predicate"]),("ux_task_catalog_items_erp_task_id_not_null",["erp_task_id"],"erp_task_id IS NOT NULL"))
+        self.assertEqual(filtered,dict(name=c["name"],columns=["erp_task_id"],predicate="erp_task_id IS NOT NULL",
+            null_rule="FILTERED_MULTIPLE_NULLS",deployed_comparison_verified=False,independent_nonconflict_required=False,
+            intended_conflict=dict(exact_matching_row_count=1,designated_anchor=anchor,
+                additional_matching_rows_absent_required=True,designated_anchor_ownership_required=True,
+                independent_deployed_comparison_required=True,independent_collision_scope_verification_required=True)))
+        described=[g["anchor"],g["distinct"],*g["null_pair"]]
+        self.assertEqual([x for x in described if x["erp_task_id"]==m["values"]["erp_task_id"]],[g["anchor"]])
+        self.assertEqual((g["anchor"]["id"],m["attempted_primary_key"],m["conflicting_unique_anchor"],m["conflicting_unique_key"]),
+            (self.uid(123,6),{"id":self.uid(123,9)},anchor,{"erp_task_id":"Q869-B123-ERP-A"}))
+        self.assertEqual(len({x["id"] for x in described+[m["values"]]}),5)
+        self.assertIs(controls["independent_collision_and_comparison_required"],True)
+        self.assertIs(controls["deployed_comparison_verified"],False); self.assertIs(controls["deployed_collision_verified"],False)
+        p=o["expectation"]["pre_attempt_verification"]
+        for field in ("deployed_comparison_and_constraint_binding_required","independent_collision_scope_verification_required","unique_anchor_ownership_required","attempted_primary_key_absence_required","competing_constraints_valid_required"):
+            self.assertIs(p[field],True)
+        self.assertEqual((r["fixture"],r["tier"],r["disposition"],r["physical_status"]),(None,None,"BLOCKED","NOT_RUN"))
+        # Independently fixed rejected-R1 canonical record digests for the six unaffected cases.
+        historical={121:"2702744b1c4206bf63fb5de2538376b788b2b3f531e6c2354a27267a2f93b508",
+            122:"0263fbfef2ab27453c8fac7b766426b3eab89d6a2fdca2c7477f09c825dace41",
+            124:"26922615c5d1cb6826b054ccf020404e9cbe942d04afc4884e23eca27fd6eb50",
+            125:"e961231b85a6e36e0ddce63c77d4e9b3c8618b77d6e9529f1903a089b6ca5ec1",
+            126:"d9a95f7df9d4103590d08396c3f968a2165541f965c4d82ef8e5909dc877205d",
+            127:"387abed8a0626403e0fc8cc6fe2dcefe87f1aa884953fe3640acf5b917435e55"}
+        for ns,expected in historical.items():
+            other=self.by_ns[ns]; control=other["observations"]["inputs"]["controls"]["filtered_index"]
+            self.assertIs(control["independent_nonconflict_required"],True); self.assertNotIn("intended_conflict",control)
+            self.assertEqual(self.digest(other),expected)
 
     def test_v2b2b4c1_attempt_recovery_and_no_authority(self):
         for r in self.records:
@@ -8483,6 +8513,26 @@ class B08TaskScenarioTests(unittest.TestCase):
         with self.assertRaises(s.SafetyError): s.reconcile_managed_graph(wrong["managed_slice"]["rows"])
         for inventory in (self.records[:-1],self.records+[self.records[0]],self.records+[dict(case_id="B08-UNAUTHORIZED")]):
             with self.assertRaises(s.SafetyError): s.validate_b08_task_cases(inventory)
+        # Reconstruct the exact rejected R1 record, not just an arbitrary stale digest.
+        wrong=copy.deepcopy(self.by_ns[123]); o=wrong["observations"]; f=o["inputs"]["controls"]["filtered_index"]
+        del f["intended_conflict"]; f["independent_nonconflict_required"]=True
+        o["input_digest"]=self.digest(o["inputs"])
+        self.assertEqual(self.digest(wrong),"367222a3fa6b299c37b6a97766fa2c9ffda175ed7fbd696548158ad997c1df54")
+        with self.assertRaisesRegex(s.SafetyError,"B08_TASK_CASE_MISMATCH"): s.validate_b08_task_case(wrong)
+        for field,value in (("independent_nonconflict_required",True),("deployed_comparison_verified",True)):
+            wrong=copy.deepcopy(self.by_ns[123]); wrong["observations"]["inputs"]["controls"]["filtered_index"][field]=value; self.reject(wrong)
+        wrong=copy.deepcopy(self.by_ns[123]); del wrong["observations"]["inputs"]["controls"]["filtered_index"]["intended_conflict"]; self.reject(wrong)
+        for field,value in (("exact_matching_row_count",0),("exact_matching_row_count",2),
+                ("designated_anchor",dict(model="TaskCatalogEntry",key={"id":self.uid(123,7)})),
+                ("additional_matching_rows_absent_required",False),("designated_anchor_ownership_required",False),
+                ("independent_deployed_comparison_required",False),("independent_collision_scope_verification_required",False)):
+            wrong=copy.deepcopy(self.by_ns[123]); wrong["observations"]["inputs"]["controls"]["filtered_index"]["intended_conflict"][field]=value; self.reject(wrong)
+        for field,value in (("independent_collision_and_comparison_required",False),("deployed_comparison_verified",True),("deployed_collision_verified",True)):
+            wrong=copy.deepcopy(self.by_ns[123]); wrong["observations"]["inputs"]["controls"][field]=value; self.reject(wrong)
+        for ns in (121,122,124,125,126,127):
+            wrong=copy.deepcopy(self.by_ns[ns]); f=wrong["observations"]["inputs"]["controls"]["filtered_index"]
+            f.update(independent_nonconflict_required=False,intended_conflict=copy.deepcopy(self.by_ns[123]["observations"]["inputs"]["controls"]["filtered_index"]["intended_conflict"]))
+            self.reject(wrong)
 
     def test_v2b2b4c1_actual_orm_and_offline_migration(self):
         from app.infrastructure.sql import Base

@@ -6469,6 +6469,10 @@ def compile_b08_task_case(case_id):
         anchor = key_description(6, prefix+"-ERP-A")
         attempted = key_description(9, anchor["erp_task_id"])
         unique_anchor = dict(model=model, key={"id": anchor["id"]})
+        controls["filtered_index"].update(independent_nonconflict_required=False,
+            intended_conflict=dict(exact_matching_row_count=1, designated_anchor=unique_anchor,
+                additional_matching_rows_absent_required=True, designated_anchor_ownership_required=True,
+                independent_deployed_comparison_required=True, independent_collision_scope_verification_required=True))
         prerequisites.extend(["TASK_ERP_TASK_ID_MUST_REMAIN_NULL_IN_REVIEWED_PROFILE",
             "INDEPENDENT_ERP_LINKED_TASK_PROFILE_AND_PROVENANCE_AUTHORITY_REQUIRED",
             "COMPLETE_VALID_IMAGES_AND_OWNED_LOGICAL_PHYSICAL_PARENTS_REQUIRED",
