@@ -2203,3 +2203,415 @@ class Ownership910AR1Tests(unittest.IsolatedAsyncioTestCase):
                     await self.invoke(registration, guard=guard)
                 self.assertFalse(any(registration.acknowledgements.snapshot().values()))
         self.assertEqual(self.policy.remaining.security_remaining, 0)
+
+    @staticmethod
+    def _r4_call_chain(operation, depth):
+        for _ in range(depth):
+            operation = operation.__call__
+        return operation
+
+    def _r4_native_forms(self, operation):
+        from types import MethodType, MethodWrapperType
+
+        chain = self._r4_call_chain
+        targets = {
+            "function": operation,
+            "method": MethodType(operation, object()),
+            "partial": partial(operation),
+            "static": staticmethod(operation),
+        }
+        forms = {
+            f"{name}_{depth}": chain(target, depth)
+            for name, target in targets.items()
+            for depth in (2, 3, 4, 8, 32, 128)
+        }
+        inner = chain(operation, 3)
+
+        class Partial(partial):
+            pass
+
+        class Static(staticmethod):
+            pass
+
+        class OverridePartial(partial):
+            def __call__(self, *args):
+                raise AssertionError("overridden invocation entered")
+
+        class OverrideStatic(staticmethod):
+            def __call__(self, *args):
+                raise AssertionError("overridden invocation entered")
+
+        class Owner:
+            __call__ = Static(Partial(inner))
+            dispose = partialmethod(operation)
+
+        class OverrideGet(staticmethod):
+            def __get__(self, *args):
+                raise AssertionError("direct invocation bound a descriptor")
+
+        forms.update({
+            "mixed_partial": chain(partial(inner), 5),
+            "mixed_static": chain(Static(partial(chain(Static(operation), 4))), 5),
+            "mixed_instance": chain(Static(Owner()), 4),
+            "mixed_bound_partialmethod": chain(Owner().dispose, 5),
+            "mixed_unbound_partialmethod": chain(partial(Owner.dispose, Owner()), 5),
+            "mixed_explicit_partial_base": chain(partial.__call__.__get__(OverridePartial(operation)), 6),
+            "mixed_explicit_static_base": chain(staticmethod.__call__.__get__(OverrideStatic(operation)), 6),
+            "mixed_direct_binding_override": chain(OverrideGet(operation), 5),
+            "mixed_explicit_wrapper_base": MethodWrapperType.__call__.__get__(chain(operation, 4)),
+        })
+        return forms
+
+    def _r4_native_storage_forms(self, operation):
+        # These traps are never invoked during registration; native storage and
+        # captured partialmethod fields remain authoritative behind the chain.
+        chain = self._r4_call_chain
+
+        class PartialTrap(partial):
+            def __getattribute__(self, name):
+                if name == "func":
+                    raise AssertionError("dynamic partial target lookup")
+                return super().__getattribute__(name)
+
+        class StaticTrap(staticmethod):
+            @property
+            def __func__(self):
+                raise AssertionError("dynamic staticmethod target lookup")
+
+        class PartialMethodTrap(partialmethod):
+            @property
+            def __dict__(self):
+                raise AssertionError("dynamic partialmethod storage lookup")
+
+        class Owner:
+            dispose = PartialMethodTrap(operation)
+
+        class Meta(type):
+            def __getattribute__(self, name):
+                if name in ("__mro__", "__dict__"):
+                    raise AssertionError("dynamic metaclass storage lookup")
+                return super().__getattribute__(name)
+
+        class CallableOwner(metaclass=Meta):
+            __call__ = staticmethod(operation)
+
+        return {
+            "partial_storage": chain(partial.__call__.__get__(PartialTrap(operation)), 4),
+            "static_storage": chain(staticmethod.__call__.__get__(StaticTrap(operation)), 4),
+            "captured_partialmethod_storage": chain(partial(Owner.dispose, Owner()), 4),
+            "native_type_storage": chain(partial(CallableOwner()), 4),
+        }
+
+    async def test_r4_compositional_deferred_declarations_rejected_at_all_boundaries(self):
+        from app.server.security import _invoke
+
+        calls, created, bodies, disposer_bodies = [], [], [], []
+
+        async def deferred(*args):
+            disposer_bodies.append("coroutine")
+
+        def generator(*args):
+            disposer_bodies.append("generator")
+            yield None
+
+        async def async_generator(*args):
+            disposer_bodies.append("async_generator")
+            yield None
+
+        @coroutine
+        def generator_coroutine(*args):
+            disposer_bodies.append("generator_coroutine")
+            yield None
+
+        @inspect.markcoroutinefunction
+        def marked(*args):
+            disposer_bodies.append("marked")
+            return deferred(*args)
+
+        categories = (deferred, generator, async_generator, generator_coroutine, marked)
+        forms = {}
+        for target in categories:
+            forms.update({(target.__name__, name): value
+                          for name, value in self._r4_native_forms(target).items()})
+            forms.update({(target.__name__, name): value
+                          for name, value in self._r4_native_storage_forms(target).items()})
+        self.assertEqual(len(forms), 185)  # 40 reported, 125 extended, 20 storage forms.
+
+        # Independent equivalents of the original eight and historical eighteen.
+        def instance(target):
+            return type("CallableDisposer", (), {"__call__": target})()
+
+        original = (deferred, instance(deferred), partial(deferred), generator,
+                    partial(generator), instance(generator), async_generator,
+                    instance(async_generator))
+        forms.update({("original", str(index)): value for index, value in enumerate(original)})
+        for target in categories[:3]:
+            variants = self._r3_transparent_forms(target)
+            for name in ("static_direct", "static_native_call", "static_special",
+                         "partialmethod_special", "partialmethod_bound", "partialmethod_unbound"):
+                forms[("historical_" + target.__name__, name)] = variants["Static_" + name]
+        self.assertEqual(len(forms), 211)
+
+        async def body():
+            bodies.append(True)
+            return principal()
+
+        def producer(request):
+            calls.append(True)
+            result = OwnedWrapper(body())
+            created.append(result)
+            return result
+
+        resolver = oidc_session_auth_resolver(COOKIE)
+        csrf = oidc_csrf_guard(OidcRuntime(client=None, cookie_name=COOKIE, csrf_cookie_name=CSRF))
+        with (
+            patch.object(BlockingWork, "run_security", side_effect=AssertionError("admission reached")) as admission,
+            patch.object(_ResultHandoff, "publish", side_effect=AssertionError("publication reached")) as publish,
+            patch.object(_ResultHandoff, "_dispose_owned", side_effect=AssertionError("disposal reached")) as dispose,
+            patch.object(OidcSessionResolver, "session_token", side_effect=AssertionError("precheck reached")) as precheck_resolver,
+            patch.object(OidcCsrfGuard, "precheck", side_effect=AssertionError("precheck reached")) as precheck_guard,
+            patch.object(OidcSessionResolver, "__call__", side_effect=AssertionError("producer reached")) as call_resolver,
+            patch.object(OidcCsrfGuard, "__call__", side_effect=AssertionError("producer reached")) as call_guard,
+            patch.object(OidcCsrfGuard, "validate_proof", side_effect=AssertionError("protected action reached")) as proof,
+            warnings.catch_warnings(record=True) as observed,
+        ):
+            warnings.simplefilter("always", RuntimeWarning)
+            for label, disposer in forms.items():
+                for guard in (False, True):
+                    for operation in (producer, csrf if guard else resolver):
+                        with self.subTest(form=label, guard=guard, oidc=operation is not producer):
+                            registration = self.owned(operation, disposer)
+                            with self.assertRaises(ResultConfigurationError):
+                                self._r2_compose(registration, guard=guard)
+                            with self.assertRaises(ResultConfigurationError):
+                                await _invoke(operation, self.request(), self.policy, registration=registration,
+                                              expected=bool if guard else AuthPrincipal)
+                            with self.assertRaises(ResultConfigurationError):
+                                await self.invoke(registration, guard=guard)
+                            self.assertFalse(any(registration.acknowledgements.snapshot().values()))
+                            self.assertEqual(self.policy.remaining.security_remaining, 0)
+            for spy in (admission, publish, dispose, precheck_resolver, precheck_guard,
+                        call_resolver, call_guard, proof):
+                spy.assert_not_called()
+            self.assertEqual((calls, created, bodies, disposer_bodies), ([], [], [], []))
+            gc.collect()
+            self.assertFalse(any("was never awaited" in str(w.message) for w in observed))
+
+    async def test_r4_compositional_synchronous_forms_consume_and_abandon(self):
+        chain = self._r4_call_chain
+
+        def inventory(dispose, bindings):
+            forms = self._r4_native_forms(dispose)
+            forms.update(self._r4_native_storage_forms(dispose))
+            forms.update({"opaque_" + name: chain(staticmethod(value), 4)
+                          for name, value in self._r3_opaque_forms(dispose, bindings).items()})
+            return forms
+
+        def unused(*args):
+            self.fail("inventory-only callable invoked")
+
+        names = tuple(inventory(unused, []))
+        self.assertEqual(len(names), 46)
+        for name in names:
+            for guard in (False, True):
+                for abandoned in (False, True):
+                    with self.subTest(form=name, guard=guard, abandoned=abandoned):
+                        hold = self.hold() if abandoned else None
+                        calls, created, bodies, attempts, bindings = [], [], [], [], []
+                        answer = True if guard else principal()
+
+                        async def body():
+                            bodies.append(get_ident())
+                            return answer
+
+                        def producer(request):
+                            calls.append(get_ident())
+                            result = OwnedWrapper(body())
+                            created.append(result)
+                            if hold is not None:
+                                hold.block()
+                            return result
+
+                        def dispose(*args):
+                            attempts.append(get_ident())
+                            self.assertIs(args[-1], created[0])
+                            args[-1].body.close()
+
+                        registration = self.owned(producer, inventory(dispose, bindings)[name])
+                        app = self._r2_compose(registration, guard=guard)
+                        self.assertEqual((calls, created, bodies, attempts, bindings), ([], [], [], [], []))
+                        try:
+                            with warnings.catch_warnings(record=True) as observed:
+                                warnings.simplefilter("always", RuntimeWarning)
+                                if abandoned:
+                                    task = self.start(self.invoke(registration, guard=guard))
+                                    await self.until(hold.entered.is_set)
+                                    self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CREATED)
+                                    task.cancel("original cancellation")
+                                    with self.assertRaises(asyncio.CancelledError) as caught:
+                                        await task
+                                    self.assertEqual(caught.exception.args, ("original cancellation",))
+                                    self.assertEqual(self.policy.remaining.security_remaining, 1)
+                                    self.assertEqual((attempts, bindings), ([], []))
+                                    hold.close()
+                                    await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                                     and registration.acknowledgements.snapshot()["disposed"] == 1)
+                                    self.assertEqual(attempts, [self.loop_thread])
+                                    self.assertEqual(bodies, [])
+                                    self.snapshot(registration, published=1, pending=0, claimed=0,
+                                                  disposal_attempts=1, disposed=1, disposal_failures=0, unresolved=0)
+                                else:
+                                    protected = []
+
+                                    @app.get(PATH)
+                                    @app.post(MUTATE)
+                                    async def endpoint(request: Request):
+                                        protected.append(request.state.auth_principal)
+                                        return {}
+
+                                    async with httpx.AsyncClient(
+                                        transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                    ) as client:
+                                        response = await client.request("POST" if guard else "GET", MUTATE if guard else PATH)
+                                    self.assertEqual(response.status_code, 200)
+                                    self.assertEqual(protected, [principal() if guard else answer])
+                                    self.assertEqual(bodies, [self.loop_thread])
+                                    self.assertEqual(attempts, [])
+                                    self.snapshot(registration, published=1, pending=0, claimed=1,
+                                                  disposal_attempts=0, disposed=0, disposal_failures=0, unresolved=0)
+                                self.assertEqual(len(calls), 1)
+                                self.assertNotEqual(calls[0], self.loop_thread)
+                                self.assertEqual(len(created), 1)
+                                self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CLOSED)
+                                expected_bindings = [self.loop_thread] if abandoned and name in (
+                                    "opaque_static_binding_override", "opaque_class_binding_override",
+                                    "opaque_partialmethod_binding_override", "opaque_partial_binding_override",
+                                ) else []
+                                self.assertEqual(bindings, expected_bindings)
+                                self.assertEqual(self.policy.remaining.security_remaining, 0)
+                                self.assertFalse(any("was never awaited" in str(w.message) for w in observed))
+                        finally:
+                            if hold is not None:
+                                hold.close()
+                            for result in created:
+                                if inspect.getcoroutinestate(result.body) == inspect.CORO_CREATED:
+                                    result.body.close()  # Diagnostic cleanup after observation.
+
+    async def test_r4_nested_synchronous_runtime_failures_preserve_original_outcome(self):
+        chain = self._r4_call_chain
+        for guard in (False, True):
+            for variant in ("function", "partial"):
+                for trigger in ("cancel", "claim_error"):
+                    for failure in ("raise", "return"):
+                        with self.subTest(guard=guard, variant=variant, trigger=trigger, failure=failure):
+                            hold = self.hold() if trigger == "cancel" else None
+                            created, calls, attempts, bodies = [], [], [], []
+                            original = LookupError("controlled claim failure")
+
+                            async def body():
+                                bodies.append(True)
+                                return True if guard else principal()
+
+                            def producer(request):
+                                calls.append(get_ident())
+                                value = OwnedWrapper(body())
+                                created.append(value)
+                                if hold is not None:
+                                    hold.block()
+                                return value
+
+                            def dispose(value):
+                                attempts.append(get_ident())
+                                self.assertIs(value, created[0])
+                                if failure == "raise":
+                                    raise RuntimeError("controlled disposal failure")
+                                return False
+
+                            registration = self.owned(producer, chain(dispose if variant == "function" else partial(dispose), 4))
+                            self._r2_compose(registration, guard=guard)
+                            try:
+                                if trigger == "cancel":
+                                    task = self.start(self.invoke(registration, guard=guard))
+                                    await self.until(hold.entered.is_set)
+                                    task.cancel("original cancellation")
+                                    with self.assertRaises(asyncio.CancelledError) as caught:
+                                        await task
+                                    self.assertEqual(caught.exception.args, ("original cancellation",))
+                                    self.assertEqual(self.policy.remaining.security_remaining, 1)
+                                    self.assertEqual(attempts, [])
+                                    hold.close()
+                                else:
+                                    with patch.object(_ResultHandoff, "claim", side_effect=original):
+                                        with self.assertRaises(LookupError) as caught:
+                                            await self.invoke(registration, guard=guard)
+                                    self.assertIs(caught.exception, original)
+                                await self.until(lambda: self.policy.remaining.security_remaining == 0
+                                                 and registration.acknowledgements.snapshot()["unresolved"] == 1)
+                                self.assertEqual(len(calls), 1)
+                                self.assertNotEqual(calls[0], self.loop_thread)
+                                self.assertEqual(attempts, [self.loop_thread])
+                                self.assertEqual(bodies, [])
+                                self.assertEqual(inspect.getcoroutinestate(created[0].body), inspect.CORO_CREATED)
+                                self.snapshot(registration, published=1, pending=0, claimed=0,
+                                              disposal_attempts=1, disposed=0, disposal_failures=1, unresolved=1)
+                            finally:
+                                if hold is not None:
+                                    hold.close()
+                                for value in created:
+                                    value.body.close()  # Diagnostic fixture cleanup after observation.
+
+    async def test_r4_nested_private_helper_and_noninvocation_wrapper_controls(self):
+        from app.server.security import _invoke, _deferred_disposer
+        from types import FunctionType
+
+        chain = self._r4_call_chain
+
+        async def deferred(*args):
+            self.fail("deferred disposer invoked")
+
+        def producer(request):
+            self.fail("invalid declaration reached producer")
+
+        class Owner:
+            dispose = partialmethod(deferred)
+
+        owner = Owner()
+        native = Owner.dispose
+        self.assertEqual(native.__code__.co_freevars, ("self",))
+        self.assertIn(native.__code__, partialmethod._make_unbound_method.__code__.co_consts)
+        self.assertIs(native.__closure__[0].cell_contents, Owner.__dict__["dispose"])
+        native.__partialmethod__ = partialmethod(lambda *args: None)
+        native._partialmethod = native.__partialmethod__
+
+        def cell(value):
+            return (lambda: value).__closure__[0]
+
+        invalid = FunctionType(native.__code__, native.__globals__, closure=(cell(object()),))
+        empty_cell = cell(object())
+        del empty_cell.cell_contents
+        empty = FunctionType(native.__code__, native.__globals__, closure=(empty_cell,))
+
+        async def reject(disposer):
+            for guard in (False, True):
+                registration = self.owned(producer, disposer)
+                with self.assertRaises(ResultConfigurationError):
+                    self._r2_compose(registration, guard=guard)
+                with self.assertRaises(ResultConfigurationError):
+                    await _invoke(producer, self.request(), self.policy, registration=registration,
+                                  expected=bool if guard else AuthPrincipal)
+                with self.assertRaises(ResultConfigurationError):
+                    await self.invoke(registration, guard=guard)
+                self.assertFalse(any(registration.acknowledgements.snapshot().values()))
+
+        for operation in (native, invalid, empty):
+            await reject(chain(partial(operation, owner), 8))
+        for helper in (None, lambda self: None):
+            with patch.object(partialmethod, "_make_unbound_method", helper):
+                await reject(chain(partial(native, owner), 8))
+
+        # A wrapper of another native slot is not proof of deferred invocation.
+        # In particular, its receiver must not be mistaken for the target of
+        # an unrelated native method. No user callable is executed here.
+        unrelated = deferred.__str__
+        self.assertFalse(_deferred_disposer(chain(unrelated, 8)))
+        self.assertEqual(self.policy.remaining.security_remaining, 0)

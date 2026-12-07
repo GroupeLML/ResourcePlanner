@@ -473,7 +473,10 @@ def _deferred_disposer(operation: Callable[..., Any]) -> bool:
                 operation = partial.func.__get__(receiver)
             elif owner is staticmethod:
                 operation = staticmethod.__func__.__get__(receiver)
-            elif owner is FunctionType or owner is MethodType:
+            elif owner is FunctionType or owner is MethodType or owner is MethodWrapperType:
+                # These native slots invoke their receiver directly, including
+                # another native call wrapper. Continue the same classification
+                # without rebinding or imposing a wrapper-depth limit.
                 operation = receiver
             else:
                 return False
