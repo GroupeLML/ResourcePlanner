@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial, partialmethod
 import inspect
+import sys
 from threading import Lock
 from types import CoroutineType, FunctionType, GeneratorType, MethodType, MethodWrapperType
 from typing import Any, TypeVar
@@ -318,70 +319,173 @@ def _native_async_function(operation: Callable[..., Any]) -> bool:
 
 
 def _deferred_disposer(operation: Callable[..., Any]) -> bool:
-    """Recognize declared lazy invocation forms without executing user code.
+    """Classify effective native calls/bindings without binding user descriptors.
 
-    Inspect actual Python code and transparent stdlib bindings, not arbitrary
-    __wrapped__ metadata or a custom descriptor's dynamic binding. A genuinely
-    synchronous callable can still violate its declared contract at runtime.
+    A transparent native slot can expose a deferred target even on a subclass.
+    Overridden slots are not evidence of transparency: inspect an actual call
+    implementation, but leave unknown descriptor binding opaque. Synchronous
+    declarations still have to satisfy their runtime disposal contract.
     """
-    seen: set[int] = set()
-    descriptor = False
-    while operation is not None and id(operation) not in seen:
-        seen.add(id(operation))
+    missing = object()
+    seen: set[tuple[int, bool]] = set()
+    binding = False
+
+    def slot(kind: type, name: str) -> Any:
+        # Implicit special methods are selected from the actual type MRO,
+        # not the instance or its metaclass. Use native type storage only.
+        for base in type.__dict__["__mro__"].__get__(kind):
+            namespace = type.__dict__["__dict__"].__get__(base)
+            if name in namespace:
+                return namespace[name]
+        return missing
+
+    def partialmethod_field(value: partialmethod, name: str) -> Any:
+        # Native partialmethod code reads self.func and its fallback helper
+        # via ordinary lookup. Do not infer fields behind custom lookup or
+        # a data descriptor, and bypass a shadowed instance __dict__.
+        kind = type(value)
+        if slot(kind, "__getattribute__") is not object.__getattribute__:
+            return missing
+        declared = slot(kind, name)
+        if declared is not missing and (
+            slot(type(declared), "__set__") is not missing
+            or slot(type(declared), "__delete__") is not missing
+        ):
+            return missing
+        fields = partialmethod.__dict__["__dict__"].__get__(value)
+        return dict.get(fields, name, declared)
+
+    def partialmethod_target(value: partialmethod) -> Any:
+        # The native constructor stores func in the instance dictionary.
+        # A replacement class-level descriptor is not that stored target.
+        fields = partialmethod.__dict__["__dict__"].__get__(value)
+        target = dict.get(fields, "func", missing)
+        if target is missing or partialmethod_field(value, "func") is not target:
+            return missing
+        return target
+
+    def unbound_wrapper_code() -> Any:
+        # The private stdlib helper is a runtime qualification assumption.
+        # Match its real nested code and closure shape, never wrapper metadata.
+        helper = slot(partialmethod, "_make_unbound_method")
+        if type(helper) is FunctionType:
+            codes = [
+                code for code in helper.__code__.co_consts
+                if type(code) is type(helper.__code__) and code.co_name == "_method"
+                and code.co_freevars == ("self",)
+            ]
+            if len(codes) == 1:
+                return codes[0]
+        raise ResultConfigurationError("unsupported native partialmethod wrapper layout")
+
+    def marked(function: FunctionType) -> bool:
+        # 3.13 inspect unwraps __partialmethod__ metadata before checking
+        # the explicit coroutine mark. Inspect a fresh, unexecuted function
+        # without binding metadata when necessary; keep its actual mark.
+        if inspect.getattr_static(function, "__partialmethod__", missing) is not missing:
+            probe = FunctionType(function.__code__, function.__globals__, closure=function.__closure__)
+            probe.__dict__.update(function.__dict__)
+            probe.__dict__.pop("__partialmethod__", None)
+            function = probe
+        return inspect.iscoroutinefunction(function)
+
+    while operation is not missing and operation is not None and (id(operation), binding) not in seen:
+        seen.add((id(operation), binding))
         kind = type(operation)
-        if descriptor:
-            getter = inspect.getattr_static(kind, "__get__", None)
-            if getter is not None and not any(kind is cls for cls in (
-                FunctionType, MethodType, staticmethod, classmethod, partialmethod,
-            )) and not (issubclass(kind, partial) and
-                        getter is inspect.getattr_static(partial, "__get__", None)):
-                # Unknown descriptors may bind to a different callable. Do not
-                # execute their binding or infer behavior from their internals.
-                return False
-        descriptor = False
+        if binding:
+            binding = False
+            getter = slot(kind, "__get__")
+            if issubclass(kind, staticmethod) and getter is staticmethod.__get__:
+                operation = staticmethod.__func__.__get__(operation)
+                continue  # Native static binding returns the stored callable.
+            if issubclass(kind, classmethod) and getter is classmethod.__get__:
+                operation = classmethod.__func__.__get__(operation)
+                # CPython 3.12 delegates to a nested descriptor; 3.13+ binds
+                # the stored target as a method, whose call invokes it directly.
+                binding = sys.version_info < (3, 13)
+                continue
+            if issubclass(kind, partialmethod) and getter is partialmethod.__get__:
+                target = partialmethod_target(operation)
+                if target is missing:
+                    return False
+                target_kind = type(target)
+                lookup = slot(target_kind, "__getattribute__")
+                if not (lookup is object.__getattribute__ or target_kind is MethodType
+                        or (issubclass(target_kind, partial) and lookup is partial.__getattribute__)):
+                    return False
+                # Unlike a special-method slot, partialmethod.__get__ uses
+                # ordinary target.__get__ lookup. Do not run or assume a
+                # dynamically supplied getter.
+                target_get = inspect.getattr_static(target, "__get__", missing)
+                if target_get is missing and slot(target_kind, "__getattr__") is not missing:
+                    return False
+                if (target_get is missing or target_get is None or target_kind is MethodType
+                        or (sys.version_info >= (3, 13) and issubclass(target_kind, partial))):
+                    # No effective target binding: native fallback constructs
+                    # a wrapper that calls self.func directly. An override of
+                    # that helper is an opaque binding, not native evidence.
+                    unbound_wrapper_code()  # Fail closed if native fallback is unqualified.
+                    if partialmethod_field(operation, "_make_unbound_method") is not slot(partialmethod, "_make_unbound_method"):
+                        return False
+                    operation = target
+                    continue
+                if target_get is not slot(target_kind, "__get__"):
+                    return False
+                operation = target
+                binding = True
+                continue
+            if getter is not missing and not (
+                (kind is FunctionType and getter is FunctionType.__get__)
+                or (kind is MethodType and getter is MethodType.__get__)
+                or (issubclass(kind, partial) and getter is slot(partial, "__get__"))
+            ):
+                return False  # An unknown getter may replace invocation.
         if kind is FunctionType:
             if operation.__code__.co_flags & (
                 inspect.CO_COROUTINE | inspect.CO_GENERATOR | inspect.CO_ASYNC_GENERATOR
-            ):
+            ) or marked(operation):
                 return True
-            # Python 3.12 does not classify unbound partialmethod wrappers.
-            # Recognize the actual stdlib wrapper code and captured binding,
-            # rather than trusting a user-supplied _partialmethod attribute.
-            if any(operation.__code__ is code
-                   for code in partialmethod._make_unbound_method.__code__.co_consts):
-                binding = operation.__closure__[0].cell_contents
-                if type(binding) is partialmethod:
-                    operation = binding
-                    continue
-            # Retain the explicit markcoroutinefunction rejection. Avoid the
-            # 3.13 inspect partialmethod unwrapping of arbitrary metadata.
-            if inspect.getattr_static(operation, "__partialmethod__", None) is None:
-                return inspect.iscoroutinefunction(operation)
+            if operation.__code__ is unbound_wrapper_code():
+                closure = operation.__closure__
+                if closure is None or len(closure) != 1:
+                    raise ResultConfigurationError("invalid native partialmethod wrapper closure")
+                try:
+                    captured = closure[0].cell_contents
+                except ValueError as exc:
+                    raise ResultConfigurationError("invalid native partialmethod wrapper closure") from exc
+                if not issubclass(type(captured), partialmethod):
+                    raise ResultConfigurationError("invalid native partialmethod wrapper binding")
+                # This actual wrapper is already bound (or explicitly bound
+                # by partial). Its code calls the captured field directly;
+                # the captured descriptor's __get__ is not used again.
+                operation = partialmethod_target(captured)
+                continue
             return False
-        if kind is MethodType or kind is staticmethod:
+        if kind is MethodType:
             operation = operation.__func__
-            continue
-        if kind is classmethod:
-            operation = operation.__func__
-            descriptor = True
-            continue
-        if kind is partialmethod:
-            operation = operation.func
-            descriptor = True
             continue
         if kind is MethodWrapperType:
             if operation.__name__ != "__call__":
                 return False
-            operation = operation.__self__
+            receiver, owner = operation.__self__, operation.__objclass__
+            # An explicitly bound base slot can bypass a subclass override.
+            if owner is partial:
+                operation = partial.func.__get__(receiver)
+            elif owner is staticmethod:
+                operation = staticmethod.__func__.__get__(receiver)
+            elif owner is FunctionType or owner is MethodType:
+                operation = receiver
+            else:
+                return False
             continue
-        call = inspect.getattr_static(kind, "__call__", None)
+        call = slot(kind, "__call__")
         if issubclass(kind, partial) and call is partial.__call__:
-            # Bypass a partial subclass's arbitrary attribute lookup; only
-            # follow the underlying function when the native call is retained.
             operation = partial.func.__get__(operation)
+        elif issubclass(kind, staticmethod) and call is staticmethod.__call__:
+            operation = staticmethod.__func__.__get__(operation)
         else:
             operation = call
-            descriptor = True
+            binding = True
     return False
 
 
