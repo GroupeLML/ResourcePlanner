@@ -287,3 +287,162 @@ Primary source documentation consulted to check mechanisms; actual candidate/dep
 - Prior scoped offload acceptance/evidence: https://github.com/GroupeLML/ResourcePlanner/pull/897#issuecomment-7059668689
 - Closed #894 diagnostic boundary: https://github.com/GroupeLML/ResourcePlanner/issues/894#issuecomment-7133434503
 - Approved conditional DEV venue/ordinary budgets: https://github.com/GroupeLML/ResourcePlanner/issues/894#issuecomment-7143993151
+
+## 11. Amendment 2026-12-03 — Authentication result ownership and abandonment
+
+Status: Accepted normative amendment
+Date: 2026-12-03 (America/Toronto)
+Authority: explicit human Product Owner approval of the Primary Architect's bounded assessment and Option B's owned/borrowed semantics expressed through Option C's immutable per-producer registration. Approval explicitly includes the compatibility narrowing, registered borrowed Future/Task shielding and temporary preservation of the unstaged composition boundary. The PO authorized publication of exactly this existing contract and the dated ADR-040 amendment, as one documentation-only commit on existing `issue/910A-outage-containment`, Draft PR #914. No corrective implementation is authorized.
+
+### 11.1 Authority, defect and precise supersession
+
+The publication starts at rejected implementation head 857e34135f654c91437bd049f9c2f2009902d98f, parent 46b02e667b667352210aece8336000de33173c85, main/base e31af140605ddde30b4b6bb24032764edcc6cd7c, tree 88e590ea2b7374a46493a100036af4de409ac4a3. Synthetic merge 909dc83e65c12dff85f1e38d01ae0c30e2ac23e9 has that same tree. Starting AGENTS.md is bfc46be93c6ddffdee66f8479b24887f67c1973a; original ADR-040 blob 33824ee572f299476692694bb6691e245f6a76bb and original contract blob 6908fbdf00f0b6c81f8f4c3b36a3c17aee52bfe3 are preserved in repository history. The new exact documentation commit/tree/blob identities belong in the living PR record, not a self-referential source claim.
+
+At that rejected head, `AuthResolverResult` and `CsrfGuardResult` declare arbitrary Awaitable results and successful custom-awaitable consumption is real behavior. The exported `app.server.create_api_app` exposes resolver injection. This is a supported Python composition/extension contract, not merely an unused annotation; no separate external plugin SDK/versioning promise was found, and external consumers cannot be ruled out from repository search.
+
+910A.2a-F01 is MEDIUM severity and BLOCKING for bounded conformance. Before successful handoff, a synchronous producer can create a native coroutine inside a legitimate custom awaitable. Requester cancellation followed by worker return leaves that coroutine CORO_CREATED, while the directly returned native control reaches CORO_CLOSED. Worker admission can drain without asynchronous result disposal. Resolver-shaped and CSRF-shaped reproductions establish an ownership-contract gap, not SQL leakage, authorization bypass, transaction failure or initial starvation attribution. The unrestricted Awaitable protocol supplies no universal ownership, nonexecuting abandonment, cancellation or exception-observation operation.
+
+This amendment supersedes the unrestricted compatibility interpretation of section 5's 910A source-perimeter requirement **"exact-once sync/awaitable support"**. Section 3's statement that the inspected #897 helper **"retains the sync/awaitable protocol"** remains historical source evidence, not an ongoing promise of unrestricted bounded-result compatibility. ADR-040 Decision 2 cleanup and Decision 4 security are supplemented by the explicit ownership rules below. All other original architecture, historical evidence, quantitative/privacy budgets and gates remain in force; ADR-038 and #894 are unchanged.
+
+Canonical #851 was independently verified for this publication: ASTRA-910 DONE/PARALLEL; 910A READY/PARALLEL; 910B/910D/910C BLOCKED/PARALLEL; #869 READY/MAIN and ASTRA-869 DONE; #907/#912 DONE/PARALLEL; #894 BLOCKED/PARALLEL; #898 BLOCKED/MAIN. Parent #910 is OPEN. This is a dated evidence snapshot, not a second machine authority. The original December 2 snapshots and initial publication instructions above remain historical. No roadmap change is authorized.
+
+### 11.2 Approved decision and alternatives
+
+Bounded authentication execution requires a validated producer declaration before invocation. Supported results are detached immediate values, fresh exclusively transferred native coroutines, explicitly owned custom awaitables with a safe nonexecuting abandonment operation, or explicitly borrowed serving-loop Futures/Tasks with an independent completion owner.
+
+A single atomic claim transfers consumption responsibility. Before claim, the handoff owner performs exactly one permitted disposal attempt for owned asynchronous results; after claim, ordinary consumption governs cleanup. Registered borrowed work is shielded from requester cancellation and remains externally owned.
+
+Undeclared opaque-awaitable compatibility is removed from bounded execution. Invalid configuration is rejected before invocation; runtime producer violations fail closed without a universal disposal promise. Worker completion, asynchronous result disposition and transaction outcome remain distinct. Accepted BlockingWork, security authority and SQL ownership invariants remain unchanged.
+
+| Direction evaluated | Approved disposition and rationale |
+| --- | --- |
+| A — Immediate values and exclusive native coroutines only | Simpler, but would remove adaptable custom-awaitable behavior unnecessarily. Not selected as the complete result contract. |
+| B — Explicit owned and borrowed results | Selected ownership semantics; separates disposal responsibility from permission to await. |
+| C — Per-producer policy | Selected declaration mechanism for B, validated before invocation. It cannot make arbitrary uncooperative code safe. |
+
+Use one small immutable registration binding the producer, applicable result policy, and declared disposer or external-owner responsibility. No parallel general registry, new executor, generic lifecycle framework or speculative alternative implementation is approved. The registration is fixed for the invocation; do not change its policy while that invocation is in flight.
+
+### 11.3 Registration and complete supported-result matrix
+
+Use three policies with semantics equivalent to STANDARD, OWNED_CUSTOM and BORROWED_FUTURE. Unknown, missing or incomplete registration must fail before producer invocation, applicable producer-specific prechecks and worker admission. Validate registration at staged middleware composition and at any directly used bounded invocation entry. Never automatically assume STANDARD for an unknown callback, infer ownership from annotations or arbitrary method names, or invoke a producer to discover its result form.
+
+Registration governs ownership only. Preserve conservative execution classification: actual native async functions and native async bound methods execute on the appropriate serving loop; synchronous functions, wrappers, partials and other callable invocation execute within the bounded security worker. Returned asynchronous bodies execute on the serving loop. Native async bodies must produce the declared immediate final result. Registration is not permission to execute synchronous SQL on that loop.
+
+Preserve exact original OIDC implementation identity and its SQL-free no-cookie/cheap-CSRF prechecks. Validate the applicable registration before invoking those prechecks. A registration wrapper must not confer authentication/authorization authority, bypass a custom resolver, or turn an arbitrary object into the exact known OIDC implementation.
+
+| Result form | Supported declaration and validation | Creation and consumption |
+| --- | --- | --- |
+| Principal, None, boolean | Allowed immediate results under the applicable registration | Synchronous producer executes in its worker; detached value is delivered to the serving loop. |
+| Native async function | STANDARD; validate registration before invocation | Coroutine is created and consumed on the serving loop; final result must be the declared immediate value. |
+| Synchronous producer returning a native coroutine | STANDARD; producer guarantees freshness, exclusivity and no prior scheduling or execution | Coroutine object created in worker; body consumed on serving loop. |
+| Owned custom awaitable, including generator-based wrappers | OWNED_CUSTOM; validate the declared disposer before invocation; validate the returned form before consumption | Object may be created in worker; __await__ and asynchronous body execute on serving loop. |
+| Independently owned Future/Task | BORROWED_FUTURE; declare external owner beforehand; verify actual serving-loop affinity before consumption | External owner creates and manages it on its loop; worker may return its reference. |
+| Undeclared opaque awaitable, or custom form lacking a safe policy | Unsupported | Reject invalid configuration before invocation. A producer that violates an otherwise valid declaration is a runtime contract violation. |
+
+All policies may return immediate values conditionally. STANDARD otherwise permits only fresh exclusively transferred native coroutines; OWNED_CUSTOM permits the declared custom form with its safe disposer; BORROWED_FUTURE permits the independently owned serving-loop Future/Task. A producer needing different custom ownership modes must use an explicit adaptation; the helper must not guess from arbitrary result internals. Final consumed results must match the declared principal/None/boolean contract; do not recursively consume arbitrary nested results.
+
+Structural registration validation occurs before producer execution. Actual returned-form, native-coroutine-state and Future/Task loop-affinity checks occur when the result exists and before consumption. Such runtime checks cannot prove exclusivity or external-owner compliance. A producer remains responsible for the declared guarantees and any pre-publication failure; a valid registration is not universal verification of arbitrary extension code.
+
+### 11.4 Complete ownership matrix and atomic transfer
+
+The producer owns an object while constructing it and is responsible for cleanup if construction, adaptation or publication fails before custody is transferred. Publication into the per-call handoff cell transfers custody and pre-claim disposition responsibility to that cell together with the immutable policy. The requester acquires consumption responsibility only through an atomic PENDING-to-CLAIMED transition on the serving loop, with no intervening suspension before entering the await. Claim and abandonment are mutually exclusive; a claimed result never receives pre-claim disposal.
+
+| Form | Before successful claim | Pre-claim abandonment | After legitimate consumption begins |
+| --- | --- | --- | --- |
+| Immediate value | Producer, then handoff cell | Discard detached value; no asynchronous disposal | Requester consumes value; existing principal/boolean behavior. |
+| Native async invocation | Creation and claim occur together without a worker handoff | If entry fails after creation but before claim, close the exclusively owned, unstarted coroutine | Ordinary await cancellation; requester observes result/exception; coroutine owns its cleanup. |
+| Native coroutine returned by worker | Producer, then handoff cell | Exactly one disposer closes the unclaimed coroutine on the serving loop; body must not execute | Ordinary await cancellation; never invoke pre-claim abandonment after claim. |
+| Owned custom awaitable | Producer, then handoff cell with its declared disposer | Exactly one invocation of the declared abandonment operation on the serving loop | Ordinary await cancellation; awaitable owns its in-consumption cleanup; no abandonment callback afterward. |
+| Borrowed Future/Task | External owner retains ownership throughout | Leave source untouched; external owner remains responsible for completion and exception observation | Explicitly shield the borrowed source from requester cancellation; requester abandons its wait, while external ownership continues. |
+| Unsupported runtime result | Producer retains responsibility for its contract violation | No inferred disposal operation | Fail closed; do not consume it or authorize the protected action. |
+
+For native coroutines, CORO_CREATED is a necessary runtime condition, not sufficient proof of exclusivity. The producer guarantees no other party has scheduled, started, claimed or retained a competing right to consume the coroutine. Do not close a legitimately claimed, running, previously consumed or externally owned coroutine. Preserve exact-once producer invocation and context propagation; cancellation never grants permission for another invocation.
+
+Once an owned result is claimed, ordinary await result/exception propagation and cancellation apply. Its legitimate consumption owns cleanup, including cancellation during that body; pre-claim disposal must not run afterward. Repeated native cancellation or applicable AnyIO cancellation must not give another party a disposal claim. The accepted worker gate remains held through actual synchronous completion even if asynchronous result disposition has already occurred.
+
+### 11.5 Owned custom disposal and failure handling
+
+The declared custom abandonment operation must be explicit for the producer's known result form, synchronous, nonblocking, serving-loop-affine and nonexecuting with respect to the abandoned authentication body. It covers the complete owned result, including contained unstarted coroutines. Its declared contract is no exception and a None return.
+
+The operation requires no new SQL, security admission, worker token or detached task. It must not transfer a live SQLAlchemy Session, connection or result iterator; perform arbitrary blocking I/O; invoke arbitrary __await__, close or cancel methods to discover cleanup; recursively inspect arbitrary internals; or start the abandoned body. A known producer-specific adapter may explicitly dispose the objects it owns; method-name discovery is not ownership proof.
+
+Exactly one disposal attempt is required, not guaranteed successful disposal. The boundary must contain disposal failure or contract violation, preserve the original requester cancellation/error, and record a bounded privacy-safe unresolved technical outcome. Do not retry the disposer, replay authentication, infer success from a failed attempt, or claim clean shutdown/recovery without the required evidence. A cancelled requester is not the observer of eventual disposal success; the handoff owner must retain an observable disposition outcome independently.
+
+Keep all observations bounded under the existing fixed-cardinality/privacy/export budgets. Do not expose arbitrary result representations, exception text, request data, identities, addresses, tokens, SQL or credentials. Safe observation cannot require blocking diagnostic I/O or another admission/worker token. A disposal failure remains distinct from actual synchronous worker failure and transaction outcome.
+
+### 11.6 Borrowed work, cancellation and compatibility
+
+The declared external owner retains ownership and a strong reference throughout, observes completion and exceptions, and governs an independently bounded lifecycle. Establish that responsibility before producer invocation/publication; the helper must not invent retrospective ownership. The owner creates and manages Future/Task work on its loop; verify actual serving-loop affinity before consumption. A worker may return a reference, not operate on the source as though asyncio objects were thread-safe.
+
+Pre-claim requester abandonment leaves the source untouched. After claim, explicitly shield the registered Future/Task from requester cancellation. The requester may stop waiting while external ownership continues. External-owner cancellation still propagates normally to the requester; successful results and exceptions propagate to a requester that remains. Restrict this policy to already independently owned Future/Task work so shielding cannot implicitly schedule an opaque awaitable.
+
+Shielding intentionally changes previous direct-await cancellation behavior, which could cancel a pending Future/Task when its requester was cancelled. The human PO explicitly approves that compatibility change. Do not silently cancel shared work, introduce authentication caching, start an abandoned authentication body for cleanup, create an unbounded background task, or introduce another generic lifecycle subsystem. Independently owned work may continue under its own established authority; that is not permission for the helper to start work after abandonment.
+
+The supported Python composition/extension contract is materially narrowed. Previously successful opaque-awaitable consumers must migrate to an approved owned or borrowed declaration. Immediate/native producers retain their result behavior but require an audited declaration at bounded activation. Inspected OIDC session/CSRF, local-development, development-switcher, static/test/benchmark and frontend-E2E combined resolvers use immediate values; existing asynchronous/wrapper controls require native coroutines. No inspected production composition needs opaque/shared-Future behavior, but repository search cannot exclude external consumers.
+
+The temporary unstaged `blocking_work=None` path remains compatible during R1. Preserve its explicit pre-910A.3 composition boundary; never fall back to it after bounded admission or ownership-policy rejection. Production activation and audited registrations for OIDC, local development, development switcher, static/test callers and the E2E wrapper belong to separately authorized 910A.3. Migration must validate those caller contracts instead of automatically declaring every supplied callback STANDARD.
+
+### 11.7 Unsupported producers and fail-closed security
+
+| Boundary | Required handling and limitation |
+| --- | --- |
+| Invalid configuration | Reject unknown, missing or incomplete registration before producer invocation, producer-specific prechecks and worker admission. Do not execute a producer merely to discover its output. |
+| Compliant producer | Declare ownership before invocation, adapt its opaque result to an approved policy, and clean up resources created but not successfully published. Do not return a live Session, connection or result iterator. |
+| Runtime producer violation | A registered producer returns an undeclared/unsupported result or violates its declared guarantees. Prevent authorization and protected-action execution, preserve the programming-error path and record only bounded privacy-safe technical outcomes. Do not consume an unsupported result or infer an arbitrary cleanup operation. |
+| Security classification | A contract violation is not authoritative authentication_required/401, csrf_validation_failed/403 or a recognized infrastructure 503. Do not clear cookies, fall back, retry, replay or manufacture a principal. Preserve existing genuine 400/401/403/429 and narrowly typed availability handling. |
+| Residual limit | A helper cannot guarantee disposal of arbitrary resources hidden by uncooperative code. Post-creation detection alone is not an abandonment solution; registration, producer compliance, adaptation and migration are required. No universal disposal promise is made. |
+
+Preserve existing authentication authority, permission ordering, OIDC identity/state/browser binding, CSRF origin/token rules, transaction and Session ownership, independent cleanup and no-overload-fallback behavior. Ownership registration never confers security authority. No warning suppression, garbage collection as cleanup, arbitrary abandoned-body execution or speculative cancellation is permitted.
+
+### 11.8 Shutdown, failed delivery and later integration
+
+Distinguish four observations: actual synchronous worker completion; asynchronous handoff/result disposition; external-owner completion where applicable; and actual SQL transaction/cleanup outcome. BlockingWork.drain() proves its accepted worker-ownership condition only. Neither a cancelled waiter nor zero drained admission establishes commit, rollback, successful result disposal or completed external work.
+
+Closing admission rejects new synchronous work with the accepted safe availability semantics. It does not discard already accepted work, revoke legitimate claims, or cancel externally owned borrowed work. Existing accepted work may finish; unclaimed results whose requesters abandon remain governed by their handoff owners. Preserve zero queue, four security slots, the independent single readiness slot and actual-completion admission retirement.
+
+Keep the serving loop alive until required handoff/disposal acknowledgements are observed. A successful callback scheduling operation is not proof that the callback executed. Failed delivery leaves disposition responsibility with the handoff owner. Rejected scheduling, disposal failure or missing acknowledgement remains an unresolved outcome, not a successful drain/recovery claim. Do not move loop-affine disposal into a worker as an improvised fallback. Premature loop closure cannot carry a universal cleanup guarantee.
+
+910A.3 must integrate these result-ownership acknowledgements with its separately authorized composition/lifecycle obligations before engine disposal and loop shutdown, alongside the existing actual-worker drain proof and request/owner lifecycle. Worker-outcome telemetry must eventually observe actual synchronous worker completion/failure independently of cancelled requesters; drained admission is not successful transaction evidence. Keep result observations bounded and privacy-safe under the existing budgets. This is an additional integration obligation, not a defect finding against accepted BlockingWork and not permission for a new executor, generic registry or lifecycle framework.
+
+### 11.9 Subsequent bounded R1 perimeter and complete executable acceptance
+
+No correction is authorized by this publication. After independent PO verification and separate DEV authorization, the minimum correction perimeter is `app/server/security.py` and `tests/test_server_security_910a.py`. Preserve `app/server/concurrency.py`, its twelve foundation methods, oidc.py, http.py, workflows and production composition. If the approved contract cannot be implemented within that perimeter, DEV must stop and obtain separate PO authorization. No implementation may proceed into 910A.2b, 910A.3, 910A.4 or another WorkItem through this correction.
+
+| Proof family | Required executable evidence for the subsequently authorized correction |
+| --- | --- |
+| Original F01 and controls | Reproduce the original wrapper defect at the rejected head for both resolver and boolean CSRF shapes. At the correction, reject unregistered producers before creating results and demonstrate adapted owned-wrapper abandonment. Preserve direct native-coroutine controls. |
+| Supported consumption | Immediate, native async, synchronous-returned native, owned custom and borrowed forms: correct results, original exception propagation, context propagation, thread/loop placement and exact-once producer invocation. Native async bodies produce the declared immediate result. |
+| Cancellation boundaries | Deterministic cancellation before invocation/admission, during synchronous execution, after publication/before claim, and during legitimate asynchronous consumption; first and repeated native cancellation and applicable AnyIO cancellation. Preserve actual-completion worker ownership, including the relevant private-owner cancellation interleavings. |
+| Disposal ownership | Independent observations of claim and disposal attempts; mutually exclusive claim/abandonment, no duplicate or premature disposal, no pre-claim disposer after legitimate consumption, no abandoned owned-authentication-body side effects and no unawaited-coroutine warning in supported compliant scenarios. |
+| Borrowed work | Both Future and Task preservation before claim and after shielded consumption starts; external completion/exception observation after requester loss; owner cancellation propagation; wrong-loop rejection; no unauthorized cancellation of shared work and no implicit scheduling of opaque awaitables. |
+| Invalid contracts | Pre-invocation rejection of unregistered/invalid configurations; undeclared runtime result forms, incorrect native-coroutine state, runtime producer violations and disposer failure/contract violation. Protected actions never execute; original requester cancellation/error and programming-error classification are preserved. |
+| Shutdown and capacity | Closing-admission races, failed delivery, rejected scheduling, delayed acknowledgement and unresolved shutdown; scheduling versus actual disposal acknowledgement distinguished. Disposal needs no new admission/token/task. Admission remains held through actual worker completion even if result disposition occurs earlier. |
+| Transaction/security preservation | Worker-owned commit, rollback, Session closure and checkout return; existing actual ASGI disconnect and committed-after-response-loss evidence; permission ordering, exact OIDC/custom authority, true 401/403, narrow infrastructure availability mapping and no cookie clearing/fallback/replay. |
+
+Use barriers, independent observations and bounded watchdogs. Assert actual coroutine state, body execution, claim/disposal counters, external-owner completion/exception observations, worker counts, Session/thread ownership, checkout return and durable SQL results. Do not rely only on helper-call assertions, eventual garbage collection or warning suppression. Diagnostic warning capture may provide evidence; garbage collection must not implement cleanup.
+
+Preserve all eleven authentication and twelve foundation regression methods and their behavioral assertions. Explicit staged test-registration changes are permitted only within a subsequently authorized correction; do not delete or weaken existing proof. Add targeted compatibility coverage for the audited producer forms and temporary unstaged path. Actual production-composition migration/lifecycle proof belongs to separately authorized 910A.3; assembled application and relevant SQL acceptance remain separately gated. Supported compliant guarantees do not imply impossible universal guarantees for arbitrary uncooperative awaitables.
+
+### 11.10 Preserved budgets, historical evidence and publication STOP
+
+All accepted decisions outside this ownership amendment remain unchanged: four security slots, one independent readiness slot, zero waiting queue, worker/pool/timeout/infrastructure settings, whole worker-owned SQL transaction and Session lifecycle, independent cleanup and the existing quantitative/privacy budgets. In particular, the following integrated targets remain acceptance requirements, not achieved results:
+
+| Integrated target | Preserved requirement |
+| --- | --- |
+| Actual liveness | Actual /health <=500 ms while controlled SQL hold lasts >=1 second, with independent event-loop progress. |
+| No-cookie authentication | SQL-free authoritative no-cookie 401 <=500 ms under saturation. |
+| Excess admission | Safe 503 <=500 ms deterministically and <=1 second maximum in qualified DEV. |
+| Pool acquisition failure | Real checkout failure with the unchanged 30-second timeout returns safe 503 <=35 seconds. |
+| Cleanup and recovery | Test-owned work/transactions/checkouts return to baseline <=5 seconds after release; next valid authentication and safe read succeed <=2 seconds. |
+
+Historical CI #3318, run [46974474872](https://github.com/GroupeLML/ResourcePlanner/actions/runs/46974474872), succeeded at rejected implementation head 857e34135f654c91437bd049f9c2f2009902d98f: 2,299 Python PASS/66 skipped; eleven authentication and twelve foundation methods PASS; frontend 105/105; compilation, SQLite budgets, privacy, runtime, Docker and isolation PASS; live SQL Server SKIPPED. These results are historical and must not be transferred to this documentation head or a future correction.
+
+The preceding independent architecture investigation used a full exact-head checkout with Python 3.12.16, AnyIO 4.16.0, Starlette 1.10.0, FastAPI 0.141.1, SQLAlchemy 2.0.52 and HTTPX 0.28.1. Its 23/23 existing repository methods passed; 17 supplemental mechanism/control scenarios matched expected observations, including original resolver/CSRF wrapper F01 reproduction, native abandonment, successful custom result/exception consumption, borrowed cancellation and loop-shutdown mechanisms. Unclosed diagnostic coroutines were manually closed after observation. These are investigation results, not corrective implementation or new-head validation. No shared database was accessed. The living PR description records this publication's actual validation and its at-most-one immediate CI lookup separately.
+
+910A.1 remains ACCEPTED. Original 910A.2a publication and applicable execution were accepted by the PO, but complete bounded conformance remains REJECTED and 910A.2a-F01 remains OPEN. R1 implementation remains suspended pending independent PO acceptance of the durable publication and separate bounded DEV authorization. Documentation approval/publication does not correct F01, accept rejected source, authorize further implementation or complete 910A.
+
+Actual assembled F01/F02 proof, relevant live SQL CI, physical DEV qualification, exact-head conformance, final PMRA and production runbook remain outstanding. The initial SQL starvation cause remains unresolved. Whole-910A risk remains HIGH / SPECIAL RUNBOOK REQUIRED. Do not claim successful transactions or safe promotion from drained admission, historical tests or a green documentation workflow.
+
+Only this existing contract and ADR-040 may change in this publication, as one guarded documentation-only commit on existing PR #914. Preserve original text/history and the complete protected source tree. Update the living description with immutable amendment references, exact new documentation head, unchanged rejected implementation identities, current findings/authorization and validation limitations; do not perform archival consolidation or add routine GitHub comments. At most one immediate CI lookup after publication; no polling or waiting.
+
+No corrective source/test change, migration, dependency/configuration/AGENTS.md/workflow change, main synchronization, #851/#905/#897 mutation, production composition activation, SQL CI wiring, shared database access, qualification, deployment, Ready transition, merge or auto-merge is authorized. Do not begin 910A.2b/.3/.4 or another WorkItem. STOP after the exact two-document publication and verified handoff; the PO independently verifies this durable decision before issuing any R1 correction prompt.

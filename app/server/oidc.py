@@ -86,16 +86,26 @@ class OidcRuntime:
         return secrets.token_urlsafe(length)
 
 
-def oidc_session_auth_resolver(cookie_name: str) -> AuthResolver:
-    def resolve(request: Request) -> AuthPrincipal | None:
-        raw_token = str(request.cookies.get(cookie_name) or "").strip()
+@dataclass(frozen=True, slots=True)
+class OidcSessionResolver:
+    """The known session-cookie authority; custom resolvers are not prechecked."""
+
+    cookie_name: str
+
+    def session_token(self, request: Request) -> str:
+        return str(request.cookies.get(self.cookie_name) or "").strip()
+
+    def __call__(self, request: Request) -> AuthPrincipal | None:
+        raw_token = self.session_token(request)
         if not raw_token:
             return None
         factory: SqlSessionFactory = request.app.state.session_factory
         with factory() as session:
             return SqlAuthSessionRepository(session).resolve_principal(raw_token)
 
-    return resolve
+
+def oidc_session_auth_resolver(cookie_name: str) -> AuthResolver:
+    return OidcSessionResolver(cookie_name)
 
 
 def create_login_transaction(
@@ -151,22 +161,30 @@ def create_server_session(
 
 
 
-def oidc_csrf_guard(runtime: OidcRuntime):
-    def validate(request: Request) -> bool:
-        raw_session = str(request.cookies.get(runtime.cookie_name) or "").strip()
-        cookie_token = str(request.cookies.get(runtime.csrf_cookie_name) or "").strip()
-        header_token = str(request.headers.get(runtime.csrf_header_name) or "").strip()
+@dataclass(frozen=True, slots=True)
+class OidcCsrfGuard:
+    """Separate SQL-free proof rejection from the authoritative SQL check."""
+
+    runtime: OidcRuntime
+
+    def precheck(self, request: Request) -> tuple[str, str] | None:
+        raw_session = str(request.cookies.get(self.runtime.cookie_name) or "").strip()
+        cookie_token = str(request.cookies.get(self.runtime.csrf_cookie_name) or "").strip()
+        header_token = str(request.headers.get(self.runtime.csrf_header_name) or "").strip()
         if not raw_session or not cookie_token or not header_token:
-            return False
+            return None
         if not secrets.compare_digest(cookie_token, header_token):
-            return False
+            return None
 
         origin = str(request.headers.get("origin") or "").strip()
         if origin:
             expected_origin = f"{request.url.scheme}://{request.url.netloc}"
             if origin.rstrip("/").casefold() != expected_origin.rstrip("/").casefold():
-                return False
+                return None
+        return raw_session, header_token
 
+    def validate_proof(self, request: Request, proof: tuple[str, str]) -> bool:
+        raw_session, header_token = proof
         factory: SqlSessionFactory = request.app.state.session_factory
         with factory() as session:
             return SqlAuthSessionRepository(session).validate_csrf(
@@ -174,7 +192,14 @@ def oidc_csrf_guard(runtime: OidcRuntime):
                 header_token,
             )
 
-    return validate
+    def __call__(self, request: Request) -> bool:
+        proof = self.precheck(request)
+        return proof is not None and self.validate_proof(request, proof)
+
+
+def oidc_csrf_guard(runtime: OidcRuntime) -> OidcCsrfGuard:
+    return OidcCsrfGuard(runtime)
+
 
 def revoke_server_session(
     factory: SqlSessionFactory,
