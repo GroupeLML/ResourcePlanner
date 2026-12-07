@@ -6603,3 +6603,150 @@ def validate_b08_task_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_TASK_CASE_INVENTORY")
     return [validate_b08_task_case(found[key]) for key in keys]
+
+# C1b.2a-V2b.2b.4c.2: standalone AssetType constraint-rejection specifications.
+_B08_ASSET_TYPE_CASES = (
+    (128, "B08-ASSET-TYPE-PK", "PRIMARY_KEY", "pk_asset_types", "id", 19, 50),
+    (129, "B08-ASSET-TYPE-CODE", "UNIQUE_CONSTRAINT", "uq_asset_types_code", "code", 17, 51),
+)
+
+
+def _b08_asset_type_uuid(namespace, slot):
+    require(type(namespace) is int and namespace in (128, 129) and
+            type(slot) is int and 1 <= slot <= 999999999, "B08_ASSET_TYPE_NAMESPACE")
+    return uuid_text(f"8694b000-0000-4000-8000-{namespace:03d}{slot:09d}")
+
+
+def b08_asset_type_case_specification():
+    result = []
+    for ns, key, category, name, column, line, ml in _B08_ASSET_TYPE_CASES:
+        constraint = dict(model="AssetType", table="asset_types", category=category,
+            name=name, columns=[column], target=None, predicate=None,
+            source=dict(orm=dict(file="app/infrastructure/sql/asset_models.py",
+                blob="f2ee70afc4191a0af0422011bfe2442dcf4bfc4e", line=line),
+                naming=dict(file="app/infrastructure/sql/base.py",
+                    blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+                migration=dict(file="migrations/versions/0001_v2_production_baseline.py",
+                    blob="3c025e52863cb28c0a3f232f39f4ede4c12f0953", line=ml,
+                    mssql_name_finalized=ns == 128, mssql_rendered_constraint_name=name,
+                    mssql_rendering_authority="OFFLINE_MIGRATION_DDL", environment=dict(file="migrations/env.py",
+                        blob="a06a207535a58bf0fbc990e3b6157562685017aa", line=23))))
+        result.append(dict(case_id=key, scenario="B08", namespace=ns, sequence=["S", "REJECT", "ROLLBACK", "V"],
+            obligation_source="RUNBOOK_B08", evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC", tier=None,
+            disposition="BLOCKED", physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS), constraint=constraint))
+    return result
+
+
+def _b08_asset_type_history():
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py",
+        source_blob="99de5ecde4bb25c2b1a5e420554e91974cca564e", test_class="QualificationSafetyTests",
+        test_method=method, scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="8cc169c8fd64369ceb808e1985e3a966318181b2", workflow_number=3327,
+            run_id=47201466039, job_id=144594057855, attempt=1, outcome="PASS", environment=env))
+        for method, scope, env in (
+            ("test_c1a_asset_type_full_plan", "OFFLINE_ASSET_TYPE_PROFILE_AND_OWNED_GRAPH", "OFFLINE"),
+            ("test_c1a_catalogue_incoming_fk_inventory", "ORM_CATALOGUE_INCOMING_REFERENCE_INVENTORY", "ORM_METADATA"),
+            ("test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS", "ORM_METADATA"))]
+
+
+def compile_b08_asset_type_case(case_id):
+    require(type(case_id) is str, "B08_ASSET_TYPE_CASE_IDENTITY")
+    spec = next((r for r in b08_asset_type_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_ASSET_TYPE_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    model, pk = "AssetType", ns == 128
+    prefix = f"Q869-B{ns:03d}"
+    def values(slot, identity_slot, code_slot, category, active, metadata):
+        return normalize_managed_values(model, dict(id=_b08_asset_type_uuid(ns, identity_slot),
+            code=f"{prefix}-A{code_slot}", label=f"{prefix}-type{slot}", category=category,
+            occupancy_policy="EXCLUSIVE_DAY", qualification_policy="ANY_ASSIGNED_WORKFORCE",
+            active=active, metadata_json=metadata, created_at="2030-01-01T00:00:00Z", updated_at="2030-01-01T00:00:00Z"))
+    anchor = values(1, 1, 1, "VEHICLE" if pk else "TOOL", True, None)
+    attempted = values(2, 1 if pk else 2, 2 if pk else 1, "EQUIPMENT" if pk else "WORKCENTER", False, "{}")
+    def no_parent(*args):
+        require(False, "B08_ASSET_TYPE_UNEXPECTED_PARENT")
+    require(model in REVIEWED_PROFILES and not relationship_targets(model), "B08_ASSET_TYPE_MODEL")
+    for raw in (anchor, attempted):
+        validate_model_profile(model, raw, no_parent, scenarios=("B08",))
+        require(not derived_collision_keys(model, raw), "B08_ASSET_TYPE_COLLISION_SCOPE")
+    anchor_id, attempt_id = derived_identity(model, anchor), derived_identity(model, attempted)
+    anchor_keys, attempt_keys = derived_alternate_keys(model, anchor), derived_alternate_keys(model, attempted)
+    require(anchor_keys == [{"code": anchor["code"]}] and attempt_keys == [{"code": attempted["code"]}], "B08_ASSET_TYPE_ALTERNATE_VIEW")
+    row = dict(identity=anchor_id, values=anchor, alternate_keys=anchor_keys, collision_keys=[], references=[],
+        expected_row_digest=managed_row_digest(model, anchor))
+    graph, order, collisions = reconcile_managed_graph([row])
+    require(not collisions and (row_key(attempt_id) in graph) == pk and (attempt_keys == anchor_keys) != pk,
+        "B08_ASSET_TYPE_CONFLICT_SCOPE")
+    starting = dict(rows=[graph[k][2] for k in order], resource_multiplicity=[],
+        setup_order=[graph[k][2]["identity"] for k in order], cleanup_order=[graph[k][2]["identity"] for k in reversed(order)])
+    starting["state_digest"] = digest(starting)
+    def comparison(name, key, conflict):
+        return dict(constraint=name, key=key, role="INTENDED_CONFLICT" if conflict else "COMPETING_NONCONFLICT",
+            exact_matching_row_count=1 if conflict else 0, designated_anchor=anchor_id if conflict else None,
+            designated_anchor_ownership_required=conflict, additional_matching_rows_absent_required=True,
+            independent_deployed_comparison_required=True, independent_collision_scope_verification_required=True,
+            deployed_comparison_verified=False, deployed_collision_verified=False)
+    primary = comparison("pk_asset_types", attempt_id["key"], pk)
+    alternate = comparison("uq_asset_types_code", attempt_keys[0], not pk)
+    incoming = [list(x) for x in sorted(CATALOGUE_INCOMING_FKS) if x[2] == "asset_types.id"]
+    controls = dict(primary_key=primary, alternate_key=alternate, independent_collision_and_comparison_required=True,
+        deployed_comparison_verified=False, deployed_collision_verified=False, required_references=[],
+        incoming_references=dict(source_inventory=incoming, independent_complete_deployed_inventory_required=True,
+            logical_consumers_included_required=True, unexpected_children_stop_required=True, no_deletion_authority=True))
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model=model, values=attempted, complete_values=True,
+        attempted_row_digest=managed_row_digest(model, attempted), intended_constraint=constraint["name"],
+        attempted_primary_key=attempt_id["key"], conflicting_primary_key=attempt_id["key"] if pk else None,
+        conflicting_unique_anchor=None if pk else anchor_id, conflicting_unique_key=None if pk else attempt_keys[0],
+        valid_attempt_references=[], attempts_per_transaction=1, owned=False, executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=constraint["category"], intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=True,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True,
+            competing_constraints_valid_required=True, independent_collision_scope_verification_required=True,
+            intended_anchor_ownership_required=True, attempted_primary_key_absence_required=not pk,
+            attempted_alternate_code_absence_required=pk, independent_incoming_reference_inventory_required=True,
+            no_namespace_inference=True, exact_deployed_constraint=dict(dialect="mssql", table="asset_types",
+                name=constraint["name"], columns=constraint["columns"], target=None, predicate=None,
+                independent_verification_required=True, verified=False, mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS")),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True,
+        wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK", engine_result=None, error_number=None,
+        error_message=None, transaction_result=None, commit_allowed=False, rollback_required=True,
+        actual_rollback_verified=False, independent_primary_key_absence_required=not pk,
+        independent_alternate_code_absence_required=pk, absent_attempted_primary_key=None if pk else attempt_id["key"],
+        absent_attempted_alternate_code=attempt_keys[0] if pk else None,
+        independent_anchor_unchanged_required=True, preserved_anchor=anchor_id,
+        independent_starting_rows_unchanged_required=True, preserved_starting_row_digests=[row["expected_row_digest"]],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True,
+            target_table="asset_types", attempted_primary_key_absent=not pk, attempted_alternate_code_absent=pk,
+            original_anchor_present_and_unchanged=True, original_anchor_code=anchor["code"], original_anchor_digest=row["expected_row_digest"],
+            complete_conflict_and_incoming_reference_scope_required=True, no_additional_attempted_effects=True,
+            nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+            verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False,
+        constraint_disabling_allowed=False, uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+        physical_ownership=False, deployed_constraint_binding_verified=False, operational_authority=False, resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting,
+        observations=dict(inputs=inputs, input_digest=digest(inputs), expectation=expectation,
+            expectation_digest=digest(expectation), evidence_references=_b08_asset_type_history()))))
+
+
+def validate_b08_asset_type_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_ASSET_TYPE_CASE_IDENTITY")
+    expected = compile_b08_asset_type_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_ASSET_TYPE_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_asset_type_cases(candidates):
+    require(type(candidates) is list, "B08_ASSET_TYPE_CASE_INVENTORY")
+    keys = [r[1] for r in _B08_ASSET_TYPE_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_ASSET_TYPE_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_ASSET_TYPE_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_ASSET_TYPE_CASE_INVENTORY")
+    return [validate_b08_asset_type_case(found[key]) for key in keys]
