@@ -9105,5 +9105,224 @@ class B08AssetMembershipScenarioTests(unittest.TestCase):
                         self.assertNotIn(prefix.encode("ascii"),prior)
 
 
+# C1b.2a-V2b.2b.4c.4: independently fixed Asset expectations.
+class B08AssetScenarioTests(unittest.TestCase):
+    MATRIX = (
+        (133,"B08-ASSET-PK","PRIMARY_KEY","pk_assets","id",None),
+        (134,"B08-ASSET-CODE","UNIQUE_CONSTRAINT","uq_assets_code","code",None),
+        (135,"B08-ASSET-ASSET-TYPE-FK","FOREIGN_KEY","fk_assets_asset_type_id_asset_types","asset_type_id","asset_types.id"),
+    )
+    INCOMING = {
+        ("asset_unavailability","asset_id","assets.id",None),("request_lines","proposed_asset_id","assets.id",None),
+        ("asset_allocations","asset_id","assets.id",None),("asset_approvers","asset_id","assets.id",None),
+        ("approval_requirements","proposed_asset_id","assets.id",None),
+        ("asset_type_competencies","asset_type_id","asset_types.id",None),("assets","asset_type_id","asset_types.id",None),
+        ("request_lines","asset_type_id","asset_types.id",None),("asset_requirements","asset_type_id","asset_types.id",None),
+        ("approval_requirements","asset_type_id","asset_types.id",None),("asset_type_approval_scope_mappings","asset_type_id","asset_types.id",None),
+    }
+    uid = staticmethod(B08AssetMembershipScenarioTests.uid)
+    blob = staticmethod(B08AssetMembershipScenarioTests.blob)
+    digest = staticmethod(B08AssetMembershipScenarioTests.digest)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys=[r[1] for r in cls.MATRIX]
+        cls.records=[s.compile_b08_asset_case(key) for key in cls.keys]
+
+    def test_v2b2b4c4_inventory_and_history(self):
+        self.assertEqual([r["case_id"] for r in s.b08_asset_case_specification()],self.keys)
+        self.assertEqual([r["case_id"] for r in s.validate_b08_asset_cases(self.records[::-1])],self.keys)
+        for r,(ns,key,category,name,column,target) in zip(self.records,self.MATRIX):
+            self.assertEqual((r["namespace"],r["case_id"],r["fixture"],r["tier"],r["disposition"],r["physical_status"]),(ns,key,None,None,"BLOCKED","NOT_RUN"))
+            c=r["constraint"]
+            self.assertEqual((c["model"],c["table"],c["category"],c["name"],c["columns"],c["target"],c["predicate"]),("Asset","assets",category,name,[column],target,None))
+            self.assertEqual(c["source"]["migration"]["mssql_name_finalized"],ns!=134)
+            self.assertEqual(c["source"]["orm"]["line"],{133:46,134:44,135:49}[ns])
+            self.assertEqual(c["source"]["migration"]["line"],{133:323,134:324,135:322}[ns])
+            root=Path(s.__file__).resolve().parents[1]
+            for item in (c["source"]["orm"],c["source"]["naming"],c["source"]["migration"],c["source"]["migration"]["environment"],c["source"]["incoming_migration"],*r["observations"]["inputs"]["controls"]["incoming_references"]["source_logical_consumers"]):
+                self.assertEqual(self.blob((root/item["file"]).read_bytes()),item["blob"])
+            for h in r["observations"]["evidence_references"]:
+                self.assertEqual(h["source_blob"],"2b051301a512b369d07274fbb81a7af80f75131b")
+                self.assertFalse(h["exact_case_executed"])
+                self.assertEqual(h["correspondence"],"ANALOGOUS_BEHAVIOR_ONLY")
+                self.assertEqual((h["execution"]["run_id"],h["execution"]["job_id"],h["execution"]["outcome"]),(48088343227,147555024639,"PASS"))
+            self.assertEqual([h["test_method"] for h in r["observations"]["evidence_references"]],
+                ["test_c1a_asset_full_plan","test_c1a_catalogue_incoming_fk_inventory","test_r1a_07_actual_orm_metadata_inventory","test_v2b2b4c2_intended_and_competing_constraints"])
+
+    def test_v2b2b4c4_namespace_and_accounting(self):
+        allocated=set(); all_ids=set(); all_scalar=set(); all_alt=set(); counts=[]
+        for ns in (133,134,135):
+            for slot in [*range(1,101),999999999]:
+                value=s._b08_asset_uuid(ns,slot)
+                self.assertEqual(value,self.uid(ns,slot)); self.assertNotIn(value,allocated); allocated.add(value)
+            for slot in (True,False,0,-1,1000000000,"1",1.0,None):
+                with self.assertRaises(s.SafetyError): s._b08_asset_uuid(ns,slot)
+        for ns in (True,False,132,136,0,-1,"133",133.0,None):
+            with self.assertRaises(s.SafetyError): s._b08_asset_uuid(ns,1)
+        for r in self.records:
+            rows=r["managed_slice"]["rows"]; m=r["observations"]["inputs"]["hypothetical_mutation"]
+            identities={self.digest(v["identity"]) for v in rows}|{self.digest(dict(model="Asset",key={"id":m["values"]["id"]}))}
+            scalars={v["values"]["id"] for v in rows}|{m["values"]["id"],m["values"]["asset_type_id"]}
+            alt={(v["identity"]["model"],v["values"]["code"]) for v in rows}|{("Asset",m["values"]["code"])}
+            counts.append((len(rows),m["attempts_per_transaction"],len(identities),len(scalars),len(alt),sum(len(v["references"]) for v in rows),len(m["valid_attempt_references"]),int(m["missing_target"] is not None)))
+            self.assertFalse(all_ids&identities or all_scalar&scalars or all_alt&alt)
+            all_ids.update(identities); all_scalar.update(scalars); all_alt.update(alt)
+        self.assertEqual(counts,[(2,1,2,2,3,1,1,0),(2,1,3,3,2,1,1,0),(1,1,2,3,2,0,0,1)])
+        self.assertEqual((len(all_ids),len(all_scalar),len(all_alt)),(7,8,7))
+
+    def test_v2b2b4c4_complete_images_graph_and_digests(self):
+        stamp="2030-01-01T00:00:00Z"
+        for r in self.records:
+            ns=r["namespace"]; prefix=f"Q869-B{ns:03d}"; state=r["managed_slice"]; rows=state["rows"]; obs=r["observations"]; m=obs["inputs"]["hypothetical_mutation"]
+            parent=dict(id=self.uid(ns,1),code=prefix+"-T1",label=prefix+"-type1",category="TOOL",
+                occupancy_policy="EXCLUSIVE_DAY",qualification_policy="ANY_ASSIGNED_WORKFORCE",active=True,metadata_json=None,created_at=stamp,updated_at=stamp)
+            self.assertEqual(rows[0]["values"],parent); self.assertEqual(rows[0]["references"],[])
+            ref=dict(column="asset_type_id",target_column="id",kind="PHYSICAL",identity={"model":"AssetType","key":{"id":parent["id"]}})
+            if ns!=135:
+                self.assertEqual(rows[1]["values"],dict(id=self.uid(ns,2),code=prefix+"-A1",label=prefix+"-asset1",asset_type_id=parent["id"],active=True,metadata_json=None,created_at=stamp,updated_at=stamp))
+                self.assertEqual(rows[1]["references"],[ref])
+            self.assertEqual(m["values"],dict(id=self.uid(ns,2 if ns==133 else 3),code=prefix+("-A1" if ns==134 else "-A2"),label=prefix+"-asset2",
+                asset_type_id=self.uid(ns,4 if ns==135 else 1),active=False,metadata_json="{}",created_at=stamp,updated_at=stamp))
+            self.assertEqual(state["setup_order"],[v["identity"] for v in rows]); self.assertEqual(state["cleanup_order"],state["setup_order"][::-1])
+            for row in rows:
+                self.assertEqual(row["expected_row_digest"],self.digest(dict(schema_version=3,model=row["identity"]["model"],values=row["values"])))
+                self.assertEqual(row["alternate_keys"],[{"code":row["values"]["code"]}]); self.assertEqual(row["collision_keys"],[])
+            self.assertEqual(m["attempted_row_digest"],self.digest(dict(schema_version=3,model="Asset",values=m["values"])))
+            self.assertEqual(state["state_digest"],self.digest({k:v for k,v in state.items() if k!="state_digest"}))
+            self.assertEqual(obs["input_digest"],self.digest(obs["inputs"])); self.assertEqual(obs["expectation_digest"],self.digest(obs["expectation"]))
+            incoming=obs["inputs"]["controls"]["incoming_references"]
+            self.assertEqual({tuple(v) for v in incoming["source_asset_incoming_fks"]+incoming["source_parent_incoming_fks"]},self.INCOMING)
+            self.assertTrue(incoming["independent_complete_deployed_inventory_required"]); self.assertTrue(incoming["unexpected_children_stop_required"]); self.assertTrue(incoming["no_deletion_authority"])
+            self.assertEqual(obs["inputs"]["controls"]["parent_preservation"]["digest"],rows[0]["expected_row_digest"])
+
+    def test_v2b2b4c4_exact_isolation_and_recovery(self):
+        for r in self.records:
+            ns=r["namespace"]; pk,unique,fk=ns==133,ns==134,ns==135
+            rows=r["managed_slice"]["rows"]; obs=r["observations"]; c=obs["inputs"]["controls"]; m=obs["inputs"]["hypothetical_mutation"]; e=obs["expectation"]; pre=e["pre_attempt_verification"]; post=e["independent_verification"]
+            self.assertEqual((c["primary_key"]["exact_matching_row_count"],c["alternate_key"]["exact_matching_row_count"]),(int(pk),int(unique)))
+            for control,occupied in ((c["primary_key"],pk),(c["alternate_key"],unique)):
+                self.assertEqual(control["designated_anchor"],rows[1]["identity"] if occupied else None)
+                self.assertEqual(control["designated_anchor_ownership_required"],occupied)
+                self.assertTrue(control["independent_deployed_comparison_required"]); self.assertFalse(control["deployed_comparison_verified"])
+            for stage in (pre,post):
+                self.assertEqual(stage.get("attempted_primary_key_absence_required",stage.get("attempted_primary_key_absent")),not pk)
+                self.assertEqual(stage.get("attempted_alternate_code_absence_required",stage.get("attempted_alternate_code_absent")),not unique)
+            self.assertEqual(e["preserved_anchor"],None if fk else rows[1]["identity"])
+            self.assertEqual(post["original_anchor_digest"],None if fk else rows[1]["expected_row_digest"])
+            self.assertEqual(e["preserved_starting_row_digests"],[v["expected_row_digest"] for v in rows])
+            self.assertEqual(m["missing_target"] is not None,fk)
+            if fk:
+                self.assertEqual(m["missing_target"]["value"],self.uid(ns,4)); self.assertFalse(m["missing_target"]["owned"])
+                self.assertTrue(m["missing_target"]["independent_before_attempt"]); self.assertTrue(post["missing_target_still_absent_required"])
+                self.assertEqual(m["valid_attempt_references"],[])
+            else:
+                self.assertEqual(m["valid_attempt_references"],[dict(rows[1]["references"][0],independent_validity_required=True)])
+            self.assertEqual(e["wrong_constraint_or_unexpected_success"],"STOP_AND_ROLLBACK")
+            self.assertEqual(e["uncertain_disposition"],"STOP_RETAIN_RECOVERY_OBLIGATIONS")
+            for key in ("commit_allowed","actual_rollback_verified","actual_preservation_verified","automatic_retry","fallback","destructive_recovery","constraint_disabling_allowed","physical_ownership","operational_authority","deployed_constraint_binding_verified"): self.assertIs(e[key],False)
+            self.assertTrue(e["rollback_required"]); self.assertTrue(post["separate_observation"]); self.assertTrue(post["nonfixture_primary_keys_and_row_digests_unchanged"])
+            self.assertIsNone(m["grant"]); self.assertFalse(m["executable"]); self.assertFalse(m["actual_execution"])
+
+    def test_v2b2b4c4_rehashed_semantic_negatives(self):
+        for r in self.records:
+            ns=r["namespace"]; rows=r["managed_slice"]["rows"]; o=("observations",); i=o+("inputs",); m=i+("hypothetical_mutation",); c=i+("controls",); e=o+("expectation",)
+            changes=[
+                (("tier",),"T0"),(("fixture",),{}),(("physical_status",),"PASS"),(("namespace",),136),
+                (m+("executable",),True),(m+("grant",),{}),(m+("actual_execution",),True),(m+("attempts_per_transaction",),2),
+                (m+("values","asset_type_id"),self.uid(ns,9)),(m+("values","code"),"Q869-B999-false"),
+                (c+("primary_key","exact_matching_row_count"),2),(c+("alternate_key","designated_anchor"),rows[0]["identity"]),
+                (c+("incoming_references","source_asset_incoming_fks"),[]),(c+("incoming_references","source_parent_incoming_fks"),[]),
+                (c+("incoming_references","source_logical_consumers"),[]),(c+("incoming_references","no_deletion_authority"),False),
+                (c+("parent_preservation","digest"),"0"*64),(e+("commit_allowed",),True),(e+("actual_rollback_verified",),True),
+                (e+("automatic_retry",),True),(e+("fallback",),True),(e+("destructive_recovery",),True),
+                (e+("constraint_disabling_allowed",),True),(e+("operational_authority",),True),
+                (e+("pre_attempt_verification","attempted_primary_key_absence_required"),ns==133),
+                (e+("pre_attempt_verification","attempted_alternate_code_absence_required"),ns==134),
+                (e+("pre_attempt_verification","exact_deployed_constraint","verified"),True),
+                (e+("independent_verification","separate_observation"),False),(e+("independent_verification","original_anchor_digest"),"0"*64),
+                (("managed_slice","cleanup_order"),[]),(("managed_slice","rows",0,"values","active"),False)]
+            if ns==135: changes.extend([(m+("missing_target","owned"),True),(m+("missing_target","value"),rows[0]["values"]["id"]),(e+("independent_verification","missing_target_still_absent_required"),False)])
+            else: changes.extend([(m+("valid_attempt_references",),[]),(("managed_slice","rows",1,"references"),[]),(e+("preserved_anchor",),rows[0]["identity"])])
+            for path,value in changes:
+                bad=copy.deepcopy(r); node=bad
+                for key in path[:-1]: node=node[key]
+                node[path[-1]]=copy.deepcopy(value)
+                state=bad["managed_slice"]; obs=bad["observations"]; mut=obs["inputs"]["hypothetical_mutation"]
+                for row in state["rows"]: row["expected_row_digest"]=self.digest(dict(schema_version=3,model=row["identity"]["model"],values=row["values"]))
+                state["state_digest"]=self.digest({k:v for k,v in state.items() if k!="state_digest"})
+                mut["attempted_row_digest"]=self.digest(dict(schema_version=3,model="Asset",values=mut["values"]))
+                obs["expectation"]["preserved_starting_row_digests"]=[v["expected_row_digest"] for v in state["rows"]]
+                obs["input_digest"]=self.digest(obs["inputs"]); obs["expectation_digest"]=self.digest(obs["expectation"])
+                with self.subTest(case=r["case_id"],path=path),self.assertRaises(s.SafetyError): s.validate_b08_asset_case(bad)
+        for bad in (self.records[:-1],self.records+[self.records[0]],self.records+[dict(case_id="B08-UNAUTHORIZED")],None,{}):
+            with self.assertRaises(s.SafetyError): s.validate_b08_asset_cases(bad)
+
+    def test_v2b2b4c4_actual_orm_and_offline_migration(self):
+        from app.infrastructure.sql import Base
+        from sqlalchemy import UniqueConstraint
+        from sqlalchemy.dialects import mssql
+        import re
+        root=Path(s.__file__).resolve().parents[1]; tables=Base.metadata.tables; t=tables["assets"]; d=mssql.dialect()
+        def columns(table): return [(c.name,c.type.compile(dialect=d),c.nullable,None if c.server_default is None else str(c.server_default.arg.compile(dialect=d))) for c in table.columns]
+        self.assertEqual(columns(t),[("id","VARCHAR(36)",False,None),("code","VARCHAR(64)",False,None),("label","VARCHAR(255)",False,None),("asset_type_id","VARCHAR(36)",False,None),("active","BIT",False,"1"),("metadata_json","TEXT",True,None),("created_at","DATETIMEOFFSET",False,"CURRENT_TIMESTAMP"),("updated_at","DATETIMEOFFSET",False,"CURRENT_TIMESTAMP")])
+        self.assertEqual((t.primary_key.name,tuple(t.primary_key.columns.keys())),("pk_assets",("id",)))
+        self.assertEqual({(c.name,tuple(c.columns.keys())) for c in t.constraints if isinstance(c,UniqueConstraint)},{("uq_assets_code",("code",))})
+        self.assertEqual({(f.constraint.name,f.parent.name,f.target_fullname,f.ondelete,f.onupdate) for f in t.foreign_keys},{("fk_assets_asset_type_id_asset_types","asset_type_id","asset_types.id",None,None)})
+        self.assertEqual(len(t.constraints),3); self.assertEqual({(i.name,tuple(i.columns.keys()),i.unique) for i in t.indexes},{("ix_assets_asset_type_id",("asset_type_id",),False)})
+        self.assertEqual({(table.name,f.parent.name,f.target_fullname,f.ondelete) for table in tables.values() for f in table.foreign_keys if f.target_fullname in ("assets.id","asset_types.id")},self.INCOMING)
+        self.assertEqual(columns(tables["asset_types"]),[("id","VARCHAR(36)",False,None),("code","VARCHAR(64)",False,None),("label","VARCHAR(255)",False,None),("category","VARCHAR(32)",False,None),("occupancy_policy","VARCHAR(32)",False,"'EXCLUSIVE_DAY'"),("qualification_policy","VARCHAR(32)",False,"'ANY_ASSIGNED_WORKFORCE'"),("active","BIT",False,"1"),("metadata_json","TEXT",True,None),("created_at","DATETIMEOFFSET",False,"CURRENT_TIMESTAMP"),("updated_at","DATETIMEOFFSET",False,"CURRENT_TIMESTAMP")])
+        sql=subprocess.run([sys.executable,"-m","alembic","upgrade","head","--sql"],cwd=root,env=dict(os.environ,RESOURCEPLANNER_DATABASE_URL="mssql+pyodbc://"),capture_output=True,text=True,timeout=120,check=True).stdout
+        self.assertEqual(sql.count("CREATE TABLE assets ("),1)
+        ddl=" ".join(sql.split("CREATE TABLE assets (",1)[1].split(");",1)[0].split())
+        self.assertEqual(ddl.count("CONSTRAINT "),3)
+        for exact in ("id VARCHAR(36) NOT NULL","code VARCHAR(64) NOT NULL","label VARCHAR(255) NOT NULL","asset_type_id VARCHAR(36) NOT NULL","active BIT NOT NULL DEFAULT 1","metadata_json TEXT NULL","created_at DATETIMEOFFSET NOT NULL DEFAULT (CURRENT_TIMESTAMP)","updated_at DATETIMEOFFSET NOT NULL DEFAULT (CURRENT_TIMESTAMP)","CONSTRAINT pk_assets PRIMARY KEY (id)","CONSTRAINT uq_assets_code UNIQUE (code)","CONSTRAINT fk_assets_asset_type_id_asset_types FOREIGN KEY(asset_type_id) REFERENCES asset_types (id)"): self.assertIn(exact,ddl)
+        self.assertIn("CREATE INDEX ix_assets_asset_type_id ON assets (asset_type_id)",sql)
+        self.assertIsNone(re.search(r"(?:ALTER|DROP)\s+TABLE\s+(?:\[dbo\]\.)?\[?assets\]?\b|CREATE\s+UNIQUE\s+INDEX\s+[^;]*?\s+ON\s+\[?assets\]?\b",sql,re.I))
+        edges=set()
+        for table,body in re.findall(r"CREATE TABLE (\w+) \((.*?)\);",sql,re.S):
+            for col,target in re.findall(r"FOREIGN KEY\((\w+)\) REFERENCES (assets|asset_types) \(id\)",body):
+                edges.add((table,col,target+".id",None))
+        for table,col,target in re.findall(r"ALTER TABLE (\w+) ADD CONSTRAINT \w+ FOREIGN KEY\((\w+)\) REFERENCES (assets|asset_types) \(id\)",sql):
+            edges.add((table,col,target+".id",None))
+        self.assertEqual(edges,self.INCOMING)
+        self.assertEqual(len(re.findall(r"REFERENCES (?:assets|asset_types) \(id\)",sql)),len(self.INCOMING))
+
+    def test_v2b2b4c4_preserve_135_records_and_predecessor_source(self):
+        source=Path(s.__file__).read_bytes(); parent=source[:428282]
+        self.assertEqual(self.blob(parent),"2d9f626aa4b2b8e6db7df5de780aef82074d12c5")
+        test_parent,marker,_=Path(__file__).read_bytes().partition(b"\n\n# C1b.2a-V2b.2b.4c.4: independently fixed Asset expectations.")
+        self.assertTrue(marker); self.assertEqual(self.blob(test_parent+b'\n\nif __name__ == "__main__":\n    unittest.main()\n'),"2b051301a512b369d07274fbb81a7af80f75131b")
+        self.assertEqual(sum(line.startswith(b"    def test_") for line in test_parent.splitlines()),231)
+        ns={"__name__":"q869_4c4_parent","__file__":s.__file__}; exec(compile(parent,"q869_4c4_parent","exec"),ns)
+        groups = (
+            ("compile_c08_scenario_case", ("C08-B0899","C08-B0900","C08-B0901","C08-B1802","C08-S-GLOBAL-EMPTY","C08-S-MULTI-CLASS","C08-S-OUT-OF-WEEK"), ("2030-01-07",)),
+            ("compile_b06_b11_scenario_case", [key for row in B06B11ScenarioCompilerTests.MATRIX.values() for key in row], ()),
+            ("compile_b01_b03_b04_scenario_case", [f"{scenario}-{suffix}" for scenario,suffixes in ManagerPopulationBindingScenarioTests.MATRIX.items() for suffix in suffixes], ()),
+            ("compile_b05_scenario_case", ["B05-"+row[1] for row in B05ScenarioCompilerTests.MATRIX+B05ScenarioCompilerTests.GATED], ()),
+            ("compile_b02_positive_case", ["B02-"+row[1] for row in B02PositiveScenarioCompilerTests.CASES], ()),
+            ("compile_b02_fault_case", ["B02-"+row[1] for row in B02FaultScenarioCompilerTests.MATRIX], ()),
+            ("compile_b02_final_case", list(B02FinalScenarioCompilerTests.CASES), ()),
+            ("compile_b07_case", ["B07-"+row[1] for row in B07ComparisonScenarioTests.MATRIX], ()),
+            ("compile_b07_population_case", ["B07-"+row[1] for row in B07PopulationScenarioTests.MATRIX], ()),
+            ("compile_b08_unique_case", ["B08-"+row[1] for row in B08UniqueScenarioTests.MATRIX], ()),
+            ("compile_b08_core_case", ["B08-"+row[1] for row in B08CoreScenarioTests.MATRIX], ()),
+            ("compile_b08_catalogue_core_case", ["B08-"+row[1] for row in B08CatalogueCoreScenarioTests.MATRIX], ()),
+            ("compile_b08_membership_case", ["B08-"+row[1] for row in B08MembershipScenarioTests.MATRIX], ()),
+            ("compile_b08_project_case", ["B08-"+row[1] for row in B08ProjectScenarioTests.MATRIX], ()),
+            ("compile_b08_co_manager_case", ["B08-"+row[1] for row in B08CoManagerScenarioTests.MATRIX], ()),
+            ("compile_b08_task_case", ["B08-"+row[1] for row in B08TaskScenarioTests.MATRIX], ()),
+            ("compile_b08_asset_type_case", [row[1] for row in B08AssetTypeScenarioTests.MATRIX], ()),
+            ("compile_b08_asset_membership_case", [row[1] for row in B08AssetMembershipScenarioTests.MATRIX], ()))
+        keys=[key for _,group,_ in groups for key in group]
+        self.assertEqual(len(keys),135); self.assertEqual(len(set(keys)),135); self.assertTrue(set(keys).isdisjoint(self.keys))
+        for name,group,args in groups:
+            for key in group:
+                prior=s.canonical(ns[name](key,*args)); self.assertEqual(prior,s.canonical(getattr(s,name)(key,*args)))
+                for namespace in (133,134,135):
+                    for prefix in (f"8694b000-0000-4000-8000-{namespace}",f"Q869-B{namespace}-"):
+                        self.assertNotIn(prefix.encode("ascii"),prior)
+
+
 if __name__ == "__main__":
     unittest.main()

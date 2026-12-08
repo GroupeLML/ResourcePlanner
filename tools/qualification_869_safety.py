@@ -6933,3 +6933,175 @@ def validate_b08_asset_membership_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_ASSET_MEMBERSHIP_CASE_INVENTORY")
     return [validate_b08_asset_membership_case(found[key]) for key in keys]
+
+# C1b.2a-V2b.2b.4c.4: standalone Asset constraint-rejection specifications.
+_B08_ASSET_CASES = (
+    (133, "B08-ASSET-PK", "PRIMARY_KEY", "pk_assets", "id", None, 46, 323),
+    (134, "B08-ASSET-CODE", "UNIQUE_CONSTRAINT", "uq_assets_code", "code", None, 44, 324),
+    (135, "B08-ASSET-ASSET-TYPE-FK", "FOREIGN_KEY", "fk_assets_asset_type_id_asset_types", "asset_type_id", "asset_types.id", 49, 322),
+)
+
+
+def _b08_asset_uuid(namespace, slot):
+    require(type(namespace) is int and namespace in (133, 134, 135) and
+            type(slot) is int and 1 <= slot <= 999999999, "B08_ASSET_NAMESPACE")
+    return uuid_text(f"8694b000-0000-4000-8000-{namespace:03d}{slot:09d}")
+
+
+def b08_asset_case_specification():
+    result = []
+    for ns, key, category, name, column, target, line, ml in _B08_ASSET_CASES:
+        source = dict(orm=dict(file="app/infrastructure/sql/asset_models.py", blob="f2ee70afc4191a0af0422011bfe2442dcf4bfc4e", line=line),
+            naming=dict(file="app/infrastructure/sql/base.py", blob="ca47b1c1702451b7518129860f41aaabd086f772", line=10),
+            migration=dict(file="migrations/versions/0001_v2_production_baseline.py", blob="3c025e52863cb28c0a3f232f39f4ede4c12f0953", line=ml,
+                mssql_name_finalized=ns != 134, mssql_rendered_constraint_name=name, mssql_rendering_authority="OFFLINE_MIGRATION_DDL",
+                environment=dict(file="migrations/env.py", blob="a06a207535a58bf0fbc990e3b6157562685017aa", line=23)),
+            incoming_migration=dict(file="migrations/versions/0004_asset_approval_authority.py", blob="1b425662a2b4241035f0396a1a836a619ba32207", lines=[20,47,100]))
+        result.append(dict(case_id=key, scenario="B08", namespace=ns, sequence=["S", "REJECT", "ROLLBACK", "V"],
+            obligation_source="RUNBOOK_B08", evidence_class="SCHEMA_COMPATIBLE_SYNTHETIC", tier=None,
+            disposition="BLOCKED", physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+            blocked_by=list(_B08_UNIQUE_BLOCKERS), constraint=dict(model="Asset", table="assets", category=category,
+                name=name, columns=[column], target=target, predicate=None, source=source)))
+    return result
+
+
+def _b08_asset_history():
+    return [dict(file="tests/test_869_sqlserver_qualification_safety.py", source_blob="2b051301a512b369d07274fbb81a7af80f75131b",
+        test_class=cls, test_method=method, scope=scope, correspondence="ANALOGOUS_BEHAVIOR_ONLY", exact_case_executed=False,
+        execution=dict(source_head="a0056e7b6b358bd9602d24dec14688c820dc5287", workflow_number=3331,
+            run_id=48088343227, job_id=147555024639, attempt=1, outcome="PASS", environment=env))
+        for cls, method, scope, env in (
+            ("QualificationSafetyTests", "test_c1a_asset_full_plan", "OFFLINE_ASSET_PROFILE_AND_GRAPH", "OFFLINE"),
+            ("QualificationSafetyTests", "test_c1a_catalogue_incoming_fk_inventory", "ORM_CATALOGUE_INCOMING_REFERENCE_INVENTORY", "ORM_METADATA"),
+            ("QualificationSafetyTests", "test_r1a_07_actual_orm_metadata_inventory", "ORM_METADATA_PK_FK_UNIQUE_FILTERS", "ORM_METADATA"),
+            ("B08AssetTypeScenarioTests", "test_v2b2b4c2_intended_and_competing_constraints", "OFFLINE_ANALOGOUS_KEY_ISOLATION", "OFFLINE"))]
+
+
+def compile_b08_asset_case(case_id):
+    require(type(case_id) is str, "B08_ASSET_CASE_IDENTITY")
+    spec = next((r for r in b08_asset_case_specification() if r["case_id"] == case_id), None)
+    require(spec is not None, "B08_ASSET_CASE_IDENTITY")
+    ns, constraint = spec["namespace"], spec["constraint"]
+    pk, unique, fk = ns == 133, ns == 134, ns == 135
+    uid = lambda slot: _b08_asset_uuid(ns, slot)
+    prefix = f"Q869-B{ns:03d}"
+    stamp = "2030-01-01T00:00:00Z"
+    def row(model, values, references):
+        values = normalize_managed_values(model, values)
+        return dict(identity=derived_identity(model, values), values=values, alternate_keys=derived_alternate_keys(model, values),
+            collision_keys=derived_collision_keys(model, values), references=references, expected_row_digest=managed_row_digest(model, values))
+    parent = row("AssetType", dict(id=uid(1), code=prefix+"-T1", label=prefix+"-type1", category="TOOL",
+        occupancy_policy="EXCLUSIVE_DAY", qualification_policy="ANY_ASSIGNED_WORKFORCE", active=True,
+        metadata_json=None, created_at=stamp, updated_at=stamp), [])
+    ref = dict(column="asset_type_id", target_column="id", kind="PHYSICAL", identity=parent["identity"])
+    def asset(identity, code, target, active, metadata, label):
+        return normalize_managed_values("Asset", dict(id=identity, code=code, label=prefix+label,
+            asset_type_id=target, active=active, metadata_json=metadata, created_at=stamp, updated_at=stamp))
+    anchor = None if fk else row("Asset", asset(uid(2), prefix+"-A1", uid(1), True, None, "-asset1"), [ref])
+    graph, order, collisions = reconcile_managed_graph([parent] if fk else [parent, anchor])
+    require(not collisions and relationship_targets("Asset") == {"asset_type_id": ("AssetType", "id", "PHYSICAL")}
+        and not relationship_targets("AssetType"), "B08_ASSET_GRAPH")
+    def lookup(model, identity):
+        key = row_key(dict(model=model, key={"id": identity}))
+        require(key in graph, "UNOWNED_REFERENCE")
+        return graph[key][1]
+    for model, values, _ in graph.values():
+        validate_model_profile(model, values, lookup, scenarios=("B08",))
+    rows = [graph[k][2] for k in order]
+    starting = dict(rows=rows, resource_multiplicity=[], setup_order=[r["identity"] for r in rows],
+        cleanup_order=[r["identity"] for r in reversed(rows)])
+    starting["state_digest"] = digest(starting)
+    attempted = asset(uid(2 if pk else 3), prefix+("-A1" if unique else "-A2"), uid(4 if fk else 1), False, "{}", "-asset2")
+    validate_model_profile("Asset", attempted, lookup, scenarios=("B08",))
+    identity = derived_identity("Asset", attempted)
+    alternate = derived_alternate_keys("Asset", attempted)
+    require(alternate == [{"code": attempted["code"]}] and not derived_collision_keys("Asset", attempted), "B08_ASSET_ALTERNATE")
+    require((row_key(identity) in graph) == pk and bool(anchor and anchor["alternate_keys"] == alternate) == unique, "B08_ASSET_KEY_SCOPE")
+    missing = None
+    valid = []
+    if fk:
+        require(row_key(dict(model="AssetType", key={"id": attempted["asset_type_id"]})) not in graph, "B08_ASSET_MISSING_TARGET")
+        missing = dict(column="asset_type_id", target="asset_types.id", value=attempted["asset_type_id"],
+            absence_required=True, independent_before_attempt=True, independent_after_rollback=True, no_namespace_inference=True, owned=False)
+    else:
+        lookup("AssetType", attempted["asset_type_id"])
+        valid = [dict(ref, independent_validity_required=True)]
+    def comparison(name, key, conflict):
+        return dict(constraint=name, key=key, role="INTENDED_CONFLICT" if conflict else "COMPETING_NONCONFLICT",
+            exact_matching_row_count=1 if conflict else 0, designated_anchor=anchor["identity"] if conflict else None,
+            designated_anchor_ownership_required=conflict, additional_matching_rows_absent_required=True,
+            independent_deployed_comparison_required=True, independent_collision_scope_verification_required=True,
+            deployed_comparison_verified=False, deployed_collision_verified=False)
+    controls = dict(primary_key=comparison("pk_assets", identity["key"], pk), alternate_key=comparison("uq_assets_code", alternate[0], unique),
+        required_references=valid, independent_collision_and_comparison_required=True, deployed_comparison_verified=False, deployed_collision_verified=False,
+        incoming_references=dict(source_asset_incoming_fks=[list(x) for x in sorted(CATALOGUE_INCOMING_FKS) if x[2]=="assets.id"],
+            source_parent_incoming_fks=[list(x) for x in sorted(CATALOGUE_INCOMING_FKS) if x[2]=="asset_types.id"],
+            source_logical_consumers=[
+                dict(file="app/infrastructure/sql/asset_service.py", blob="7c960ecef998c725ac7a13ed385c481d3c8f5044", lines=[478,492,2170,2171]),
+                dict(file="app/infrastructure/sql/query_repository.py", blob="4c461dafff5071df7269f6db03e686f421e4c253", lines=[307,315,316,2479,2482]),
+                dict(file="app/infrastructure/sql/asset_qualification.py", blob="986386cd8427e7b62a7dedf3b1d438d90942fa5f", lines=[61,235]),
+                dict(file="app/infrastructure/sql/approval_scope_repository.py", blob="cd496f350ada08c8f5a15b2126e5fac205025158", lines=[311, 391, 402]),
+                dict(file="app/infrastructure/sql/asset_plan.py", blob="21189b0f5474dea6d7fad242a63e4e34a074cc5c", lines=[58, 81]),
+                dict(file="app/infrastructure/sql/asset_query.py", blob="8b4b7557cbf71150e1b8881c2ab865d7e5d03b37", lines=[166, 171, 300, 316, 612, 615]),
+                dict(file="app/infrastructure/sql/demand_repository.py", blob="ac9efd67180ec6913d2ccdef0af135b2ca554b06", lines=[611, 630, 1143, 1146]),
+                dict(file="app/infrastructure/sql/plan_delta_query_repository.py", blob="499775e85a5741853511fe87fac658676aaa4ddb", lines=[762, 770]),
+                dict(file="app/infrastructure/sql/planning_audit.py", blob="c2331496eb76f9a57a37d4ad6c74da9f38feec58", lines=[171, 176]),
+                dict(file="app/infrastructure/sql/project_communication_repository.py", blob="0f948d4612647eccc8722efbe52c1aa292507b94", lines=[101, 103, 104])],
+            independent_complete_deployed_inventory_required=True, logical_consumers_included_required=True,
+            unexpected_children_stop_required=True, no_deletion_authority=True),
+        parent_preservation=dict(identity=parent["identity"], digest=parent["expected_row_digest"], independent_validity_required=True))
+    mutation = dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY", model="Asset", values=attempted, complete_values=True,
+        attempted_row_digest=managed_row_digest("Asset", attempted), intended_constraint=constraint["name"],
+        attempted_primary_key=identity["key"], conflicting_primary_key=identity["key"] if pk else None,
+        conflicting_unique_anchor=anchor["identity"] if unique else None, conflicting_unique_key=alternate[0] if unique else None,
+        missing_target=missing, valid_attempt_references=valid, attempts_per_transaction=1, owned=False, executable=False, grant=None, actual_execution=False)
+    expectation = dict(expected_constraint_category=constraint["category"], intended_constraint=constraint["name"],
+        isolation_required=True, independently_isolated_in_reviewed_slice=True,
+        pre_attempt_verification=dict(deployed_comparison_and_constraint_binding_required=True, competing_constraints_valid_required=True,
+            independent_collision_scope_verification_required=True, intended_anchor_ownership_required=not fk,
+            attempted_primary_key_absence_required=not pk, attempted_alternate_code_absence_required=not unique,
+            missing_target_absence_required=fk, valid_attempt_references_independently_verified_required=not fk,
+            independent_incoming_reference_inventory_required=True, no_namespace_inference=True,
+            exact_deployed_constraint=dict(dialect="mssql", table="assets", name=constraint["name"], columns=constraint["columns"],
+                target=constraint["target"], predicate=None, independent_verification_required=True, verified=False,
+                mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS")),
+        mssql_rejection_required=True, actual_engine_constraint_identity_required=True, wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None, error_number=None, error_message=None, transaction_result=None, commit_allowed=False, rollback_required=True,
+        actual_rollback_verified=False, independent_primary_key_absence_required=not pk, independent_alternate_code_absence_required=not unique,
+        absent_attempted_primary_key=None if pk else identity["key"], absent_attempted_alternate_code=None if unique else alternate[0],
+        independent_anchor_unchanged_required=not fk, preserved_anchor=None if fk else anchor["identity"],
+        independent_starting_rows_unchanged_required=True, preserved_starting_row_digests=[r["expected_row_digest"] for r in rows],
+        independent_nonfixture_preservation_required=True, nonfixture_scope="ALL_AFFECTED_ROWS_AND_REFERENCES",
+        independent_verification=dict(after_transaction_rollback=True, separate_observation=True, target_table="assets",
+            attempted_primary_key_absent=not pk, attempted_alternate_code_absent=not unique, missing_target_still_absent_required=fk,
+            original_anchor_present_and_unchanged=not fk, original_anchor_code=None if fk else anchor["values"]["code"],
+            original_anchor_digest=None if fk else anchor["expected_row_digest"], all_starting_parents_unchanged_required=True,
+            valid_attempt_references_unchanged_required=not fk, complete_conflict_and_incoming_reference_scope_required=True,
+            no_additional_attempted_effects=True, nonfixture_primary_keys_and_row_digests_unchanged=True, no_nonfixture_mutation_or_claim=True,
+            verify_before_owned_cleanup=True, cleanup_and_recovery_disposition_must_be_verified=True),
+        actual_preservation_verified=False, automatic_retry=False, fallback=False, destructive_recovery=False, constraint_disabling_allowed=False,
+        uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS", physical_ownership=False, deployed_constraint_binding_verified=False,
+        operational_authority=False, resource_multiplicity=[])
+    inputs = dict(controls=controls, hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec, fixture=None, managed_slice=starting, observations=dict(inputs=inputs,
+        input_digest=digest(inputs), expectation=expectation, expectation_digest=digest(expectation), evidence_references=_b08_asset_history()))))
+
+
+def validate_b08_asset_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_ASSET_CASE_IDENTITY")
+    expected = compile_b08_asset_case(candidate["case_id"])
+    require(canonical(candidate) == canonical(expected), "B08_ASSET_CASE_MISMATCH")
+    return {k: expected[k] for k in ("case_id", "scenario", "evidence_class", "tier", "disposition", "physical_status")}
+
+
+def validate_b08_asset_cases(candidates):
+    require(type(candidates) is list, "B08_ASSET_CASE_INVENTORY")
+    keys = [r[1] for r in _B08_ASSET_CASES]
+    found = {}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str, "B08_ASSET_CASE_INVENTORY")
+        key = candidate["case_id"]
+        require(key in keys and key not in found, "B08_ASSET_CASE_INVENTORY")
+        found[key] = candidate
+    require(set(found) == set(keys), "B08_ASSET_CASE_INVENTORY")
+    return [validate_b08_asset_case(found[key]) for key in keys]
