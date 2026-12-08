@@ -7105,3 +7105,460 @@ def validate_b08_asset_cases(candidates):
         found[key] = candidate
     require(set(found) == set(keys), "B08_ASSET_CASE_INVENTORY")
     return [validate_b08_asset_case(found[key]) for key in keys]
+
+
+# C1b.2a-V2b.2b.4d.1: PROFILE_GATED WorkforceRequest source descriptions only.
+_B08_REQUEST_COLUMNS = (('id', 'VARCHAR(36)', False, None),
+ ('legacy_demand_number', 'VARCHAR(64)', True, None),
+ ('project_id', 'VARCHAR(36)', False, None),
+ ('work_package_id', 'VARCHAR(36)', True, None),
+ ('erp_task_code', 'VARCHAR(64)', True, None),
+ ('erp_task_label', 'VARCHAR(255)', True, None),
+ ('requester_user_id', 'VARCHAR(36)', True, None),
+ ('requester_external_id', 'VARCHAR(128)', True, None),
+ ('requester_name', 'VARCHAR(255)', True, None),
+ ('operational_responsible_override_contact_id', 'VARCHAR(36)', True, None),
+ ('request_type', 'VARCHAR(64)', False, "'Projet'"),
+ ('priority', 'VARCHAR(32)', False, "'Normale'"),
+ ('confirmation', 'VARCHAR(32)', False, "'Confirmée'"),
+ ('desired_start', 'DATETIME', True, None),
+ ('desired_end', 'DATETIME', True, None),
+ ('description', 'TEXT', True, None),
+ ('site_client', 'VARCHAR(255)', True, None),
+ ('site_contact_name', 'VARCHAR(255)', True, None),
+ ('site_contact_phone', 'VARCHAR(64)', True, None),
+ ('include_project_manager_contact_phone', 'BIT', False, '0'),
+ ('project_manager_contact_phone', 'VARCHAR(64)', True, None),
+ ('location', 'VARCHAR(255)', True, None),
+ ('resource_count', 'INTEGER', False, '1'),
+ ('required_competencies', 'TEXT', True, None),
+ ('estimated_hours', 'NUMERIC(12, 2)', True, None),
+ ('estimated_days', 'NUMERIC(12, 2)', True, None),
+ ('proposed_resource_id', 'VARCHAR(36)', True, None),
+ ('status', 'VARCHAR(32)', False, "'Brouillon'"),
+ ('cancellation_request_id', 'VARCHAR(36)', True, None),
+ ('cancellation_state', 'VARCHAR(16)', True, None),
+ ('cancellation_requested_by_user_id', 'VARCHAR(36)', True, None),
+ ('cancellation_requested_at', 'DATETIMEOFFSET', True, None),
+ ('cancellation_reason', 'TEXT', True, None),
+ ('cancellation_resolved_by_user_id', 'VARCHAR(36)', True, None),
+ ('cancellation_resolved_at', 'DATETIMEOFFSET', True, None),
+ ('cancellation_resolution_comment', 'TEXT', True, None),
+ ('approved_by_external_id', 'VARCHAR(128)', True, None),
+ ('approved_by_name', 'VARCHAR(255)', True, None),
+ ('approved_at', 'DATETIMEOFFSET', True, None),
+ ('approval_comment', 'TEXT', True, None),
+ ('emergency_override_active', 'BIT', False, '0'),
+ ('emergency_override_reason', 'TEXT', True, None),
+ ('emergency_override_by_name', 'VARCHAR(255)', True, None),
+ ('emergency_override_at', 'DATETIMEOFFSET', True, None),
+ ('aggregate_version', 'INTEGER', False, '1'),
+ ('line_mode', 'BIT', False, '0'),
+ ('created_at', 'DATETIMEOFFSET', False, 'CURRENT_TIMESTAMP'),
+ ('updated_at', 'DATETIMEOFFSET', False, 'CURRENT_TIMESTAMP'))
+_B08_REQUEST_PROJECT_COLUMNS = (('id', 'VARCHAR(36)', False, None),
+ ('erp_external_id', 'VARCHAR(128)', True, None),
+ ('number', 'VARCHAR(64)', False, None),
+ ('name', 'VARCHAR(255)', False, "''"),
+ ('client', 'VARCHAR(255)', True, None),
+ ('project_manager_external_id', 'VARCHAR(128)', True, None),
+ ('project_manager_name', 'VARCHAR(255)', True, None),
+ ('project_manager_contact_id', 'VARCHAR(36)', True, None),
+ ('operational_responsible_override_contact_id', 'VARCHAR(36)', True, None),
+ ('operational_responsible_override_version', 'INTEGER', False, '1'),
+ ('co_managers_version', 'INTEGER', False, '1'),
+ ('status', 'VARCHAR(32)', False, "'active'"),
+ ('created_at', 'DATETIMEOFFSET', False, 'CURRENT_TIMESTAMP'),
+ ('updated_at', 'DATETIMEOFFSET', False, 'CURRENT_TIMESTAMP'))
+_B08_REQUEST_FKS = (('fk_workforce_requests_cancellation_requested_by_user_id_app_users',
+  'cancellation_requested_by_user_id',
+  'app_users.id',
+  None,
+  None),
+ ('fk_workforce_requests_cancellation_resolved_by_user_id_app_users',
+  'cancellation_resolved_by_user_id',
+  'app_users.id',
+  None,
+  None),
+ ('fk_workforce_requests_operational_responsible_override_contact_id_business_contacts',
+  'operational_responsible_override_contact_id',
+  'business_contacts.id',
+  None,
+  None),
+ ('fk_workforce_requests_project_id_projects', 'project_id', 'projects.id', None, None),
+ ('fk_workforce_requests_proposed_resource_id_resources', 'proposed_resource_id', 'resources.id', None, None),
+ ('fk_workforce_requests_requester_user_id_app_users', 'requester_user_id', 'app_users.id', None, None),
+ ('fk_workforce_requests_work_package_id_work_packages', 'work_package_id', 'work_packages.id', None, None))
+_B08_REQUEST_CHECKS = (('ck_workforce_requests_workforce_request_cancellation_state',
+  "cancellation_state IS NULL OR cancellation_state IN ('PENDING','REJECTED','ACCEPTED')"),
+ ('ck_workforce_requests_workforce_request_date_window',
+  'desired_end IS NULL OR desired_start IS NULL OR desired_end >= desired_start'),
+ ('ck_workforce_requests_workforce_request_days_non_negative',
+  'estimated_days IS NULL OR estimated_days >= 0'),
+ ('ck_workforce_requests_workforce_request_hours_non_negative',
+  'estimated_hours IS NULL OR estimated_hours >= 0'),
+ ('ck_workforce_requests_workforce_request_resource_count', 'resource_count >= 1'))
+_B08_REQUEST_INDEXES = (('ix_workforce_requests_cancellation_requested_by_user_id', ('cancellation_requested_by_user_id',), False),
+ ('ix_workforce_requests_cancellation_resolved_by_user_id', ('cancellation_resolved_by_user_id',), False),
+ ('ix_workforce_requests_cancellation_state', ('cancellation_state',), False),
+ ('ix_workforce_requests_confirmation', ('confirmation',), False),
+ ('ix_workforce_requests_desired_end', ('desired_end',), False),
+ ('ix_workforce_requests_desired_start', ('desired_start',), False),
+ ('ix_workforce_requests_emergency_override_active', ('emergency_override_active',), False),
+ ('ix_workforce_requests_erp_task_code', ('erp_task_code',), False),
+ ('ix_workforce_requests_legacy_demand_number', ('legacy_demand_number',), False),
+ ('ix_workforce_requests_line_mode', ('line_mode',), False),
+ ('ix_workforce_requests_operational_responsible_override_contact_id',
+  ('operational_responsible_override_contact_id',),
+  False),
+ ('ix_workforce_requests_priority', ('priority',), False),
+ ('ix_workforce_requests_project_id', ('project_id',), False),
+ ('ix_workforce_requests_project_status', ('project_id', 'status'), False),
+ ('ix_workforce_requests_proposed_resource_id', ('proposed_resource_id',), False),
+ ('ix_workforce_requests_requester_user_id', ('requester_user_id',), False),
+ ('ix_workforce_requests_status', ('status',), False),
+ ('ix_workforce_requests_window', ('desired_start', 'desired_end'), False),
+ ('ix_workforce_requests_work_package_id', ('work_package_id',), False),
+ ('ux_workforce_requests_demand_number', ('legacy_demand_number',), True))
+_B08_REQUEST_INCOMING = (('asset_requirements',
+  'workforce_request_id',
+  'fk_asset_requirements_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('planning_window_overrides',
+  'workforce_request_id',
+  'fk_planning_window_overrides_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('planning_work_queue_releases',
+  'workforce_request_id',
+  'fk_planning_work_queue_releases_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('request_approval_cycles',
+  'workforce_request_id',
+  'fk_request_approval_cycles_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('request_approval_references', 'workforce_request_id', 'fk_req_approval_refs_request', None, None),
+ ('request_approval_revisions', 'workforce_request_id', 'fk_req_approval_revisions_request', None, None),
+ ('request_completion_reductions',
+  'workforce_request_id',
+  'fk_request_completion_reductions_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('request_lines',
+  'workforce_request_id',
+  'fk_request_lines_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('request_operational_states', 'workforce_request_id', 'fk_request_operational_states_request', None, None),
+ ('request_requirement_planning_intents',
+  'workforce_request_id',
+  'fk_request_requirement_planning_intents_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('resource_requirements',
+  'workforce_request_id',
+  'fk_resource_requirements_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('workforce_request_competencies',
+  'workforce_request_id',
+  'fk_workforce_request_competencies_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('workforce_request_history',
+  'workforce_request_id',
+  'fk_workforce_request_history_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('workforce_request_period_selections',
+  'workforce_request_id',
+  'fk_workforce_request_period_selections_workforce_request_id_workforce_requests',
+  None,
+  None),
+ ('workforce_request_periods',
+  'workforce_request_id',
+  'fk_workforce_request_periods_workforce_request_id_workforce_requests',
+  None,
+  None))
+_B08_REQUEST_PROJECT_INCOMING = (('asset_requirements', 'project_id', 'fk_asset_requirements_project_id_projects', None, None),
+ ('project_co_managers', 'project_id', 'fk_project_co_managers_project_id_projects', None, None),
+ ('project_manager_audit', 'project_id', 'fk_project_manager_audit_project_id_projects', None, None),
+ ('project_task_class_overrides',
+  'project_id',
+  'fk_project_task_class_overrides_project_id_projects',
+  None,
+  None),
+ ('resource_requirements', 'project_id', 'fk_resource_requirements_project_id_projects', None, None),
+ ('work_packages', 'project_id', 'fk_work_packages_project_id_projects', None, None),
+ ('workforce_requests', 'project_id', 'fk_workforce_requests_project_id_projects', None, None))
+_B08_REQUEST_PROJECT_FKS = (('fk_projects_operational_responsible_override_contact_id_business_contacts',
+  'operational_responsible_override_contact_id',
+  'business_contacts.id',
+  None,
+  None),
+ ('fk_projects_project_manager_contact_id_business_contacts',
+  'project_manager_contact_id',
+  'business_contacts.id',
+  None,
+  None))
+_B08_REQUEST_PROJECT_CHECKS = (('ck_projects_co_managers_version_positive', 'co_managers_version >= 1'),
+ ('ck_projects_operational_responsible_override_version_positive',
+  'operational_responsible_override_version >= 1'))
+_B08_REQUEST_SOURCES = (('app/infrastructure/sql/models.py', 'a0ec48d43d74cce84fa833df58d25e1f326d6dc3'),
+ ('app/infrastructure/sql/base.py', 'ca47b1c1702451b7518129860f41aaabd086f772'),
+ ('app/infrastructure/sql/identity_constraints.py', '837248169a71280c30a61452675eb9b35da347c1'),
+ ('migrations/env.py', 'a06a207535a58bf0fbc990e3b6157562685017aa'),
+ ('migrations/versions/0001_v2_production_baseline.py', '3c025e52863cb28c0a3f232f39f4ede4c12f0953'),
+ ('migrations/versions/0037_workforce_request_project_manager_phone.py',
+  '687ac8f8b67b1800153f9e8c2fb657392bed3fcc'),
+ ('migrations/versions/0035_workforce_request_site_contact.py', 'bcfe50ce5db9cafc2357cb52b8086b1740df67ae'),
+ ('migrations/versions/0023_request_work_queue_intent.py', 'b1b549080e16a69ca46da220148fab9569e7c5d2'),
+ ('migrations/versions/0010_operational_responsibility_context.py',
+  'f581840a9f85a06d89b690f5ccc431640bbf4b1e'),
+ ('migrations/versions/0013_planning_window_overrides.py', 'dc96034eb601db163da3549bc58c59aa0b82a609'),
+ ('migrations/versions/0007_project_co_managers.py', '11c390d673f063da1217e6ee3aeca1dde7b7c7da'))
+_B08_REQUEST_LOGICAL_CONSUMERS = (('app/infrastructure/sql/active_days_query_repository.py',
+  'bfa38b98475e477ab3f8e5a97315a29d9e6be043',
+  (14, 158, 185)),
+ ('app/infrastructure/sql/approval_cycle_repository.py',
+  '34e0f6e83939e84013e1441cc9116a168e88f4ba',
+  (32, 47, 48)),
+ ('app/infrastructure/sql/approval_envelope_policy_repository.py',
+  '27f3874ea5717dd3585edb67a3e4bff64666d191',
+  (21, 36, 39)),
+ ('app/infrastructure/sql/approval_revision_repository.py',
+  '608047efa95e81d94783034f7061ecb8fbe6ccd8',
+  (30, 31, 32)),
+ ('app/infrastructure/sql/asset_plan.py', '21189b0f5474dea6d7fad242a63e4e34a074cc5c', (15, 23, 36)),
+ ('app/infrastructure/sql/asset_qualification.py',
+  '986386cd8427e7b62a7dedf3b1d438d90942fa5f',
+  (112, 115, 116)),
+ ('app/infrastructure/sql/asset_query.py', '8b4b7557cbf71150e1b8881c2ab865d7e5d03b37', (52, 75, 80)),
+ ('app/infrastructure/sql/asset_service.py', '7c960ecef998c725ac7a13ed385c481d3c8f5044', (837, 892, 893)),
+ ('app/infrastructure/sql/asset_shift_projection.py',
+  '49ffcc1909ec4b4f1211ebfdc727cb851b95cc70',
+  (50, 51, 52)),
+ ('app/infrastructure/sql/business_contact_admin_repository.py',
+  '150463c0e0deaa44b5bbcbdd715e8bcbbebc246f',
+  (27, 28, 297)),
+ ('app/infrastructure/sql/command_adapters.py', 'bb1e662015e009a5cdfecbdf2bff929cecf22f88', (38, 39, 1091)),
+ ('app/infrastructure/sql/communication_canonical_acquisition.py',
+  '69a24bfaeeb7aa4ab8090f6d95e61fe243ecc3a1',
+  (31, 62, 69)),
+ ('app/infrastructure/sql/communication_repository.py',
+  '0cb656c7ce1786c81ebb0d00ed2106472070a279',
+  (48, 199, 203)),
+ ('app/infrastructure/sql/competency_catalog_repository.py',
+  '39504081667ba013cb654bdc692c36dd7497a12c',
+  (29, 30, 273)),
+ ('app/infrastructure/sql/composite_allocation.py',
+  '7c972f7284f3d36c423328981e1eaad7f33c0bdc',
+  (54, 160, 256)),
+ ('app/infrastructure/sql/delivery_projection_repository.py',
+  'cad2a86038c50a658f18108e50d31072670e3611',
+  (33, 125, 133)),
+ ('app/infrastructure/sql/demand_period_repository.py',
+  '09309cdbd7b645a584504446f64a3054cfabad8e',
+  (30, 31, 33)),
+ ('app/infrastructure/sql/demand_repository.py', 'ac9efd67180ec6913d2ccdef0af135b2ca554b06', (41, 42, 43)),
+ ('app/infrastructure/sql/emergency_demand_repository.py',
+  '45c6e39b09f10d54794f09e3b73f3ba2e2d74365',
+  (12, 13, 21)),
+ ('app/infrastructure/sql/emergency_planning_audit.py',
+  '0ba3ff0f6bf349adc8ee44cd062a7efd7855b8ae',
+  (9, 37, 38)),
+ ('app/infrastructure/sql/emergency_query_repository.py', '77534e3fa9c100ea9f7dad6a9cb89944c2a5e456', (20,)),
+ ('app/infrastructure/sql/estimated_days_sync.py', '4ef2eb31ff426ac1ef14e33c935c30491b1a693e', (9, 27)),
+ ('app/infrastructure/sql/medium_term_competency_query.py',
+  'b3d1a2e8d8fcd3d669131a84670190cba38cf6f5',
+  (28, 29, 40)),
+ ('app/infrastructure/sql/operational_choice_repository.py',
+  '85a2b954b29796c4298f825ee7b4311785b144ac',
+  (26, 73, 76)),
+ ('app/infrastructure/sql/operational_contact_repository.py',
+  '13047bcb4717bf2e4b077abef17aecce6c8e3f64',
+  (53, 388, 389)),
+ ('app/infrastructure/sql/period_approved_sync.py', 'acc5ec70871d58f5d6577d778302ad3f46214bec', (33, 34, 35)),
+ ('app/infrastructure/sql/plan_delta_query_repository.py',
+  '499775e85a5741853511fe87fac658676aaa4ddb',
+  (46, 47, 48)),
+ ('app/infrastructure/sql/planning_audit.py', 'c2331496eb76f9a57a37d4ad6c74da9f38feec58', (18, 94, 96)),
+ ('app/infrastructure/sql/planning_authorization_repository.py',
+  '1c18472989b5bae2271b49a694ac96523c95fab7',
+  (19, 62, 67)),
+ ('app/infrastructure/sql/planning_intent_repository.py',
+  'ebf7eb2fa5ef360ddf501c649657c9fbb8ed8d54',
+  (45, 57, 80)),
+ ('app/infrastructure/sql/planning_repository.py', '7eb7842c692c400c307c72b121d6de638f89414b', (20, 55, 61)),
+ ('app/infrastructure/sql/planning_window_override_repository.py',
+  'd1baec0677ca8f129f3ba0d27d9d41871cbf8a0f',
+  (90, 94, 135)),
+ ('app/infrastructure/sql/project_communication_repository.py',
+  '0f948d4612647eccc8722efbe52c1aa292507b94',
+  (47, 113, 280)),
+ ('app/infrastructure/sql/query_repository.py', '4c461dafff5071df7269f6db03e686f421e4c253', (98, 555, 556)),
+ ('app/infrastructure/sql/request_plan_preparation.py',
+  '5c2931bc7957ba287e362b5ecc801336233566fe',
+  (20, 21, 22)),
+ ('app/infrastructure/sql/request_version.py', '6a2d2a4860879b645ebe10044cb4a1777e5c30cf', (7, 12, 15)),
+ ('app/infrastructure/sql/request_work_queue_commands.py',
+  'fb7ca84c905095eba640113462c9e98e362e4cc7',
+  (55, 227, 259)),
+ ('app/infrastructure/sql/same_resource_periods.py',
+  '9831e8050301e98591b22f7ecd5dc3f62a0ad828',
+  (16, 17, 67)),
+ ('app/infrastructure/sql/segment_repository.py', 'bd22a1f6e261773554b652a68a542658fc1ae88a', (24, 43, 130)),
+ ('app/infrastructure/sql/user_view_context_repository.py',
+  '290be8c8a35aecfe1f401ad281e31de3ae0f304e',
+  (27, 121, 122)),
+ ('app/infrastructure/sql/web_query_repository.py', 'd1c017ab67fa12dfe92bbebac3f1ff34816fd603', (70, 71, 80)),
+ ('app/infrastructure/sql/work_package_repository.py',
+  'a31d389b341ae367f9e958684ac1eaebfa859541',
+  (43, 285, 286)))
+
+_B08_REQUEST_CASES = (
+    (136, "B08-WORKFORCE-REQUEST-PK", "PRIMARY_KEY", "pk_workforce_requests", "id", None),
+    (137, "B08-WORKFORCE-REQUEST-PROJECT-FK", "FOREIGN_KEY", "fk_workforce_requests_project_id_projects", "project_id", "projects.id"),
+)
+
+
+def _b08_request_uuid(namespace, slot):
+    require(type(namespace) is int and namespace in (136, 137) and type(slot) is int
+            and 1 <= slot <= 999999999, "B08_REQUEST_NAMESPACE")
+    return uuid_text(f"8694b000-0000-4000-8000-{namespace:03d}{slot:09d}")
+
+
+def b08_request_case_specification():
+    return [dict(case_id=key, scenario="B08", namespace=ns, sequence=["S","REJECT","ROLLBACK","V"],
+        obligation_source="RUNBOOK_B08", evidence_class="PROFILE_GATED", tier=None, disposition="BLOCKED",
+        physical_status="NOT_RUN", reason="B08_CASE_TO_TIER_AUTHORITY_UNSPECIFIED",
+        blocked_by=list(_B08_UNIQUE_BLOCKERS)+list(_B02_RELATIONSHIP_BLOCKERS)+
+            ["LEGACY_PROFILE_GATED","COMPLETE_ORIGINATING_RELATIONSHIPS_UNVERIFIED","HYPOTHETICAL_ROWS_NOT_ADMITTED","TARGET_CLASSIFICATION_UNVERIFIED"],
+        constraint=dict(model="WorkforceRequest", table="workforce_requests", category=category, name=name,
+            columns=[column], target=target, predicate=None, source=dict(
+                orm_file="app/infrastructure/sql/models.py", migration_file="migrations/versions/0001_v2_production_baseline.py",
+                source_blobs=dict(_B08_REQUEST_SOURCES), naming_authority="OFFLINE_MSSQL_MIGRATION_DDL")))
+        for ns,key,category,name,column,target in _B08_REQUEST_CASES]
+
+
+def _b08_request_description(model, values):
+    # Intentionally separate from the managed row/profile validator: even the
+    # valid control is a declarative image, not an admitted fixture.
+    identity=dict(model=model,key={"id":values["id"]})
+    key="number" if model=="Project" else "legacy_demand_number"
+    return dict(identity=identity, values=values, alternate_keys=[{key:values[key]}], collision_keys=[],
+        description_digest=digest(dict(schema_version=3, image_class="PROFILE_GATED_HYPOTHETICAL",model=model,values=values)),
+        physical_ownership=False, admitted=False)
+
+
+def compile_b08_request_case(case_id):
+    require(type(case_id) is str, "B08_REQUEST_CASE_IDENTITY")
+    spec=next((r for r in b08_request_case_specification() if r["case_id"]==case_id),None)
+    require(spec is not None,"B08_REQUEST_CASE_IDENTITY")
+    ns=spec["namespace"]; pk=ns==136
+    uid=lambda slot:_b08_request_uuid(ns,slot)
+    prefix=f"Q869-B{ns:03d}"; stamp="2030-01-01T00:00:00Z"
+    project=dict(id=uid(1),erp_external_id=None,number=prefix+"-P1",name=prefix+"-project1",client=None,
+        project_manager_external_id=None,project_manager_name=None,project_manager_contact_id=None,
+        operational_responsible_override_contact_id=None,operational_responsible_override_version=1,
+        co_managers_version=1,status="active",created_at=stamp,updated_at=stamp)
+    def request(identity, number, project_id):
+        v={column:None for column,_,_,_ in _B08_REQUEST_COLUMNS}
+        v.update(id=identity,legacy_demand_number=number,project_id=project_id,request_type="Projet",priority="Normale",
+            confirmation="Confirmée",include_project_manager_contact_phone=False,resource_count=1,status="Brouillon",
+            emergency_override_active=False,aggregate_version=1,line_mode=False,created_at=stamp,updated_at=stamp)
+        require(all(v[column] is not None for column,_,nullable,_ in _B08_REQUEST_COLUMNS if not nullable),
+            "B08_REQUEST_REQUIRED_COLUMNS")
+        return v
+    parent=_b08_request_description("Project",project)
+    anchor=_b08_request_description("WorkforceRequest",request(uid(2),prefix+"-D1",uid(1))) if pk else None
+    attempted=_b08_request_description("WorkforceRequest",request(uid(2 if pk else 3),prefix+"-D2",uid(1 if pk else 4)))
+    rows=[parent,anchor] if pk else [parent]
+    ref=dict(column="project_id",target="projects.id",identity=parent["identity"],independent_validity_required=True,verified=False)
+    missing=None if pk else dict(column="project_id",target="projects.id",identity=dict(model="Project",key={"id":uid(4)}),
+        independent_absence_before_required=True,independent_absence_after_rollback_required=True,owned=False,create=False,cleanup=False,verified=False)
+    described=dict(image_class="PROFILE_GATED_HYPOTHETICAL",rows=rows,starting_references=[ref] if pk else [],
+        setup_order=[r["identity"] for r in rows],cleanup_order=[r["identity"] for r in reversed(rows)],
+        actual_setup=False,actual_cleanup=False,admitted=False,allocation_grant=None)
+    described["description_digest"]=digest(described)
+    inventory=dict(columns=_B08_REQUEST_COLUMNS,primary_key=["pk_workforce_requests",["id"]],
+        foreign_keys=_B08_REQUEST_FKS,checks=_B08_REQUEST_CHECKS,indexes=_B08_REQUEST_INDEXES,
+        legacy_unique=dict(name="ux_workforce_requests_demand_number",columns=["legacy_demand_number"],predicate=None,
+            mssql_null_rule="ONE_NULL",sqlite_null_rule="MULTIPLE_NULLS",prior_cases=["B08-DEMAND-NONNULL","B08-DEMAND-SECOND-NULL"]),
+        incoming_request_fks=_B08_REQUEST_INCOMING,incoming_project_fks=_B08_REQUEST_PROJECT_INCOMING,
+        project_columns=_B08_REQUEST_PROJECT_COLUMNS,project_foreign_keys=_B08_REQUEST_PROJECT_FKS,
+        project_checks=_B08_REQUEST_PROJECT_CHECKS,project_primary_key=["pk_projects",["id"]],project_unique=["uq_projects_number",["number"]],
+        project_mssql_check_name_difference=["ck_projects_operational_responsible_override_version_positive",
+            "ck_projects_ck_projects_operational_responsible_override_version_positive"],
+        logical_consumers=_B08_REQUEST_LOGICAL_CONSUMERS,
+        project_logical_relationships=[dict(model="TaskCatalogEntry",column="project_number",target="projects.number",
+            kind="LOGICAL",source_file="app/infrastructure/sql/models.py")])
+    def comparison(name,key,occupied):
+        return dict(constraint=name,key=key,role="INTENDED_CONFLICT" if occupied else "COMPETING_NONCONFLICT",
+            exact_matching_row_count=1 if occupied else 0,designated_anchor=anchor["identity"] if occupied else None,
+            independent_anchor_ownership_required=occupied,additional_matches_absent_required=True,
+            independent_deployed_comparison_required=True,verified=False)
+    controls=dict(hypothetical_setup_prerequisites=dict(independent_target_classification_required=True,
+            all_starting_primary_and_alternate_keys_independently_absent_before_setup_required=True,
+            independently_verified_exact_starting_images_and_ownership_required=True,
+            project_competing_constraints_verified_required=True,actual_setup_verified=False,
+            separate_admission_allocation_and_execution_authorization_required=True),
+        primary_key=comparison("pk_workforce_requests",attempted["identity"]["key"],pk),
+        legacy_key=comparison("ux_workforce_requests_demand_number",attempted["alternate_keys"][0],False),
+        valid_attempt_references=[ref] if pk else [],missing_target=missing,
+        nullable_competing_fks=[column for _,column,_,_,_ in _B08_REQUEST_FKS if column!="project_id"],
+        competing_checks=[dict(name=name,predicate=predicate,source_shape_satisfied=True,deployed_verified=False)
+            for name,predicate in _B08_REQUEST_CHECKS],
+        independent_complete_deployed_inventory_required=True,logical_consumers_included_required=True,
+        independent_collision_scope_required=True,no_namespace_inference=True,
+        unexpected_children_stop_required=True,no_deletion_authority=True)
+    mutation=dict(kind="HYPOTHETICAL_INSERT_DESCRIPTION_ONLY",image=attempted,intended_constraint=spec["constraint"]["name"],
+        attempts_per_transaction=1,owned=False,executable=False,grant=None,actual_execution=False)
+    expectation=dict(intended_constraint=spec["constraint"]["name"],expected_constraint_category=spec["constraint"]["category"],
+        independently_isolated_in_reviewed_slice=False,complete_originating_projection_required=True,
+        exact_deployed_constraint=dict(dialect="mssql",table="workforce_requests",name=spec["constraint"]["name"],
+            columns=spec["constraint"]["columns"],target=spec["constraint"]["target"],predicate=None,
+            independent_verification_required=True,verified=False,mismatch_or_unknown="STOP_RETAIN_RECOVERY_OBLIGATIONS"),
+        pre_attempt_verification=dict(independent_primary_key_absence_required=not pk,independent_legacy_key_absence_required=True,
+            intended_anchor_ownership_required=pk,missing_target_absence_required=not pk,valid_parent_required=pk,
+            all_competing_constraints_verified_required=True,complete_originating_projection_required=True,
+            separate_profile_admission_and_allocation_required=True,independent_deployed_comparison_required=True),
+        mssql_rejection_required=True,actual_engine_constraint_identity_required=True,wrong_constraint_or_unexpected_success="STOP_AND_ROLLBACK",
+        engine_result=None,error_number=None,transaction_result=None,commit_allowed=False,rollback_required=True,actual_rollback_verified=False,
+        independent_verification=dict(after_rollback=True,separate_observation=True,attempted_primary_key_absent_required=not pk,
+            attempted_legacy_key_absent_required=True,intended_anchor_unchanged_required=pk,
+            preserved_anchor=None if not pk else anchor["identity"],preserved_anchor_digest=None if not pk else anchor["description_digest"],
+            missing_target_still_absent_required=not pk,parent_preservation_required=True,
+            preserved_parent=parent["identity"],preserved_parent_digest=parent["description_digest"],
+            preserved_starting_description_digests=[r["description_digest"] for r in rows],
+            nonfixture_primary_keys_and_row_digests_unchanged_required=True,complete_dependency_scope_required=True,
+            verify_before_any_separately_authorized_cleanup=True,unexpected_children_stop_required=True,
+            independent_cleanup_and_recovery_disposition_verification_required=True),
+        actual_preservation_verified=False,automatic_retry=False,fallback=False,destructive_recovery=False,
+        constraint_disabling_allowed=False,uncertain_disposition="STOP_RETAIN_RECOVERY_OBLIGATIONS",
+        physical_ownership=False,deployed_constraint_binding_verified=False,operational_authority=False)
+    inputs=dict(source_inventory=inventory,hypothetical_starting_state=described,controls=controls,hypothetical_mutation=mutation)
+    return json.loads(canonical(dict(spec,fixture=None,managed_slice=None,observations=dict(inputs=inputs,input_digest=digest(inputs),
+        expectation=expectation,expectation_digest=digest(expectation)))))
+
+
+def validate_b08_request_case(candidate):
+    require(type(candidate) is dict and type(candidate.get("case_id")) is str,"B08_REQUEST_CASE_IDENTITY")
+    expected=compile_b08_request_case(candidate["case_id"])
+    require(canonical(candidate)==canonical(expected),"B08_REQUEST_CASE_MISMATCH")
+    return {k:expected[k] for k in ("case_id","scenario","evidence_class","tier","disposition","physical_status")}
+
+
+def validate_b08_request_cases(candidates):
+    require(type(candidates) is list,"B08_REQUEST_CASE_INVENTORY")
+    keys=[r[1] for r in _B08_REQUEST_CASES]; found={}
+    for candidate in candidates:
+        require(type(candidate) is dict and type(candidate.get("case_id")) is str,"B08_REQUEST_CASE_INVENTORY")
+        key=candidate["case_id"]
+        require(key in keys and key not in found,"B08_REQUEST_CASE_INVENTORY")
+        found[key]=candidate
+    require(set(found)==set(keys),"B08_REQUEST_CASE_INVENTORY")
+    return [validate_b08_request_case(found[key]) for key in keys]
