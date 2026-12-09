@@ -1,5 +1,5 @@
 import { resourceDisplayName } from "./resourceLabels";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   CommunicationBatch,
@@ -66,15 +66,68 @@ function projectCommunicationReview(draft: DraftState): ProjectCommunicationRevi
     body: draft.body,
   };
 }
+type ReviewState = {
+  preview: ProjectCommunicationPreview | null;
+  drafts: DraftState[];
+};
+
+export function reconcilePreviewReview(current: ReviewState, row: ProjectCommunicationPreview): ReviewState {
+  const previousPreview = current.preview;
+  const previous = previousPreview?.week_start === row.week_start
+    && previousPreview.snapshot_fingerprint === row.snapshot_fingerprint
+    && previousPreview.mode === row.mode
+    && (
+      row.mode === "project_confirmation"
+      || previousPreview.baseline_fingerprint === row.baseline_fingerprint
+    )
+    && previousPreview.add_generator_cc === row.add_generator_cc
+    && previousPreview.generator_identity_fingerprint === row.generator_identity_fingerprint
+    ? new Map(current.drafts.map((draft) => [draft.message_key, draft] as const))
+    : new Map<string, DraftState>();
+  return {
+    preview: row,
+    drafts: row.drafts.map((draft) => {
+      const review = previous.get(draft.message_key);
+      const body = review?.body ?? draft.body;
+      const usesSourceBody = body === draft.body;
+      const reviewedHtmlIsCurrent = review && !review.htmlPreviewStale && review.htmlPreview !== null;
+      return {
+        message_key: draft.message_key,
+        include: review?.include ?? true,
+        subject: review?.subject ?? draft.subject,
+        body,
+        source: draft,
+        htmlPreview: usesSourceBody ? draft.body_html : reviewedHtmlIsCurrent ? review.htmlPreview : null,
+        htmlPreviewStale: !usesSourceBody && !reviewedHtmlIsCurrent,
+        htmlPreviewBusy: false,
+      };
+    }),
+  };
+}
+
 type BatchAction = "approve" | "create-drafts" | "send-smtp" | "cancel" | "mark-communicated";
 
 export default function CommunicationsPage() {
   const [weekStart, setWeekStart] = useState(nextMondayIso);
   const [batches, setBatches] = useState<CommunicationBatch[]>([]);
-  const [preview, setPreview] = useState<ProjectCommunicationPreview | null>(null);
-  const [drafts, setDrafts] = useState<DraftState[]>([]);
+  const [{ preview, drafts }, setReview] = useState<ReviewState>({ preview: null, drafts: [] });
+  const previewGeneration = useRef(0);
+  const reviewGeneration = useRef(0);
+  const htmlRequests = useRef(new Map<string, object>());
+  const [previewBusy, setPreviewBusy] = useState(false);
+  function setDrafts(update: (rows: DraftState[]) => DraftState[]) {
+    setReview((current) => ({ ...current, drafts: update(current.drafts) }));
+  }
+  function clearReview() {
+    ++previewGeneration.current;
+    ++reviewGeneration.current;
+    htmlRequests.current.clear();
+    setPreviewBusy(false);
+    setReview({ preview: null, drafts: [] });
+  }
   const [addGeneratorCc, setAddGeneratorCc] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [actionBusy, setBusy] = useState(false);
+  const busy = actionBusy || previewBusy;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -103,89 +156,76 @@ export default function CommunicationsPage() {
   }
 
   useEffect(() => {
-    setPreview(null);
-    setDrafts([]);
-    setAddGeneratorCc(false);
-    setError(null);
-    void reloadBatches().catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : "Impossible de charger les communications.");
+    let active = true;
+    void listProjectCommunicationBatches(weekStart).then((rows) => {
+      if (active) setBatches(rows);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "Impossible de charger les communications.");
     });
+    return () => {
+      active = false;
+      ++previewGeneration.current;
+      ++reviewGeneration.current;
+      htmlRequests.current.clear();
+    };
   }, [weekStart]);
 
   async function runPreview(mode: ProjectCommunicationPreview["mode"]) {
-    setBusy(true);
+    const generation = ++previewGeneration.current;
+    setPreviewBusy(true);
     setError(null);
     setNotice(null);
     try {
       const row = await getProjectCommunicationPreview(weekStart, mode, addGeneratorCc);
-      // A same-version refresh must not discard the coordinator's current review.
-      const previous = preview?.week_start === row.week_start
-        && preview.snapshot_fingerprint === row.snapshot_fingerprint
-        && preview.mode === row.mode
-        && (
-          row.mode === "project_confirmation"
-          || preview.baseline_fingerprint === row.baseline_fingerprint
-        )
-        && preview.add_generator_cc === row.add_generator_cc
-        && preview.generator_identity_fingerprint === row.generator_identity_fingerprint
-        ? new Map(
-            drafts.map((draft) => {
-              const review = projectCommunicationReview(draft);
-              return [review.message_key, review] as const;
-            }),
-          )
-        : new Map<string, ProjectCommunicationReview>();
-      setPreview(row);
-      setDrafts(
-        row.drafts.map((draft) => {
-          const review = previous.get(draft.message_key);
-          return {
-            message_key: draft.message_key,
-            include: review?.include ?? true,
-            subject: review?.subject ?? draft.subject,
-            body: review?.body ?? draft.body,
-            source: draft,
-            htmlPreview: draft.body_html,
-            htmlPreviewStale: Boolean(review?.body && review.body !== draft.body),
-            htmlPreviewBusy: false,
-          };
-        }),
-      );
+      if (generation !== previewGeneration.current) return;
+      ++reviewGeneration.current;
+      htmlRequests.current.clear();
+      // Apply the response to the latest review atomically, not the request's captured drafts.
+      setReview((current) => reconcilePreviewReview(current, row));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Prévisualisation impossible.");
+      if (generation === previewGeneration.current) {
+        setError(reason instanceof Error ? reason.message : "Prévisualisation impossible.");
+      }
     } finally {
-      setBusy(false);
+      if (generation === previewGeneration.current) setPreviewBusy(false);
     }
   }
 
-  async function refreshHtmlPreview(index: number) {
-    const current = drafts[index];
-    if (!current) return;
-    setDrafts((rows) => rows.map((row, rowIndex) => (
-      rowIndex === index ? { ...row, htmlPreviewBusy: true } : row
+  async function refreshHtmlPreview(current: DraftState) {
+    const generation = reviewGeneration.current;
+    const key = current.message_key;
+    const request = {};
+    htmlRequests.current.set(key, request);
+    const ownsRequest = () => generation === reviewGeneration.current && htmlRequests.current.get(key) === request;
+    setDrafts((rows) => rows.map((row) => (
+      row.message_key === key ? { ...row, htmlPreviewBusy: true } : row
     )));
     setError(null);
     try {
       const rendered = await renderProjectCommunicationReviewHtml(current.body);
-      setDrafts((rows) => rows.map((row, rowIndex) => (
-        rowIndex === index
+      if (!ownsRequest()) return;
+      setDrafts((rows) => rows.map((row) => (
+        row.message_key === key
           ? {
               ...row,
-              htmlPreview: rendered.body_html,
-              htmlPreviewStale: row.body !== current.body,
+              htmlPreview: row.body === row.source.body ? row.source.body_html : rendered.body_html,
+              htmlPreviewStale: row.body !== row.source.body && row.body !== current.body,
               htmlPreviewBusy: false,
             }
           : row
       )));
     } catch (reason) {
-      setDrafts((rows) => rows.map((row, rowIndex) => (
-        rowIndex === index ? { ...row, htmlPreviewBusy: false } : row
+      if (!ownsRequest()) return;
+      setDrafts((rows) => rows.map((row) => (
+        row.message_key === key ? { ...row, htmlPreviewBusy: false } : row
       )));
       setError(
         reason instanceof Error
           ? reason.message
           : "Prévisualisation HTML impossible.",
       );
+    } finally {
+      if (ownsRequest()) htmlRequests.current.delete(key);
     }
   }
 
@@ -207,8 +247,7 @@ export default function CommunicationsPage() {
         preview.generator_identity_fingerprint,
       );
       setNotice("Lot projet préparé. Aucun message n’a été envoyé.");
-      setPreview(null);
-      setDrafts([]);
+      clearReview();
       setAddGeneratorCc(false);
       await reloadBatches();
     } catch (reason) {
@@ -330,7 +369,13 @@ export default function CommunicationsPage() {
           <input
             type="date"
             value={weekStart}
-            onChange={(event) => setWeekStart(event.target.value)}
+            onChange={(event) => {
+              clearReview();
+              setWeekStart(event.target.value);
+              setBatches([]);
+              setAddGeneratorCc(false);
+              setError(null);
+            }}
           />
         </label>
       </header>
@@ -362,8 +407,7 @@ export default function CommunicationsPage() {
               disabled={busy}
               onChange={(event) => {
                 setAddGeneratorCc(event.target.checked);
-                setPreview(null);
-                setDrafts([]);
+                clearReview();
               }}
             />
             <span>M'ajouter en CC dans les communications</span>
@@ -417,7 +461,7 @@ export default function CommunicationsPage() {
               </p>
             ) : (
               <div className="draft-list">
-                {drafts.map((draft, index) => {
+                {drafts.map((draft) => {
                   const source = draft.source;
                   const blocking = source.diagnostics.filter((row) => row.severity === "BLOCKING");
                   const warnings = source.diagnostics.filter((row) => row.severity === "WARNING");
@@ -439,11 +483,12 @@ export default function CommunicationsPage() {
                           <input
                             type="checkbox"
                             checked={draft.include}
-                            onChange={(event) => setDrafts((rows) => rows.map((row) =>
-                              row.message_key === draft.message_key
-                                ? { ...row, include: event.target.checked }
-                                : row
-                            ))}
+                            onChange={(event) => {
+                              const include = event.target.checked;
+                              setDrafts((rows) => rows.map((row) =>
+                                row.message_key === draft.message_key ? { ...row, include } : row
+                              ));
+                            }}
                           />
                           <span>Inclure le courriel du projet {source.project_number}</span>
                         </label>
@@ -508,9 +553,12 @@ export default function CommunicationsPage() {
                           className="draft-subject"
                           value={draft.subject}
                           disabled={!draft.include}
-                          onChange={(event) => setDrafts((rows) => rows.map((row, rowIndex) =>
-                            rowIndex === index ? { ...row, subject: event.target.value } : row
-                          ))}
+                          onChange={(event) => {
+                            const subject = event.target.value;
+                            setDrafts((rows) => rows.map((row) =>
+                              row.message_key === draft.message_key ? { ...row, subject } : row
+                            ));
+                          }}
                         />
                       </label>
                       <label className="draft-field">
@@ -521,8 +569,8 @@ export default function CommunicationsPage() {
                           disabled={!draft.include}
                           onChange={(event) => {
                             const body = event.target.value;
-                            setDrafts((rows) => rows.map((row, rowIndex) =>
-                              rowIndex === index
+                            setDrafts((rows) => rows.map((row) =>
+                              row.message_key === draft.message_key
                                 ? {
                                     ...row,
                                     body,
@@ -546,7 +594,7 @@ export default function CommunicationsPage() {
                             type="button"
                             className="secondary"
                             disabled={!draft.include || draft.htmlPreviewBusy || !draft.htmlPreviewStale}
-                            onClick={() => void refreshHtmlPreview(index)}
+                            onClick={() => void refreshHtmlPreview(draft)}
                           >
                             {draft.htmlPreviewBusy ? "Actualisation…" : "Actualiser l’aperçu HTML"}
                           </button>
