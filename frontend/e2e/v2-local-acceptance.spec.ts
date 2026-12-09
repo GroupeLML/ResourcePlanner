@@ -1536,12 +1536,86 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
       const arrived = new Promise<void>((resolve) => { arrive = resolve; });
       return { release, arrive, held, arrived };
     };
+    // Observe consumption (JSON parsing or fetch rejection) in the actual browser,
+    // rather than treating delivery of network bytes as completion of the UI handler.
+    // Two animation frames give the resulting React update a render opportunity.
+    // No response, promise result, or application state is replaced.
+    await page.evaluate(() => {
+      const originalFetch = window.fetch;
+      const observed = (week: string) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          document.documentElement.setAttribute("data-preview-settled-week", week);
+        }));
+      };
+      window.fetch = (...args) => {
+        const pending = originalFetch(...args);
+        const url = new URL(String(args[0]), location.href);
+        if (url.pathname !== "/api/v1/communications/project-preview") return pending;
+        const week = url.searchParams.get("week_start")!;
+        void pending.then((response) => {
+          const json = response.json.bind(response);
+          response.json = () => {
+            const parsed = json();
+            void parsed.then(() => observed(week), () => observed(week));
+            return parsed;
+          };
+        }, () => observed(week));
+        return pending;
+      };
+    });
+    const root = page.locator("html");
+    const capture = async (response: { ok(): boolean; json(): Promise<unknown> }, week: string) => {
+      expect(response.ok()).toBeTruthy();
+      const payload = await response.json() as ProjectCommunicationPreview;
+      expect(payload.week_start).toBe(week);
+      expect(payload.mode).toBe("project_confirmation");
+      expect(payload.drafts.every((row) => row.week_start === week)).toBeTruthy();
+      console.log("Obsolete-week response", JSON.stringify({
+        week, snapshot: payload.snapshot_fingerprint,
+        drafts: payload.drafts.map(({ message_key, subject, content_fingerprint }) =>
+          ({ message_key, subject, content_fingerprint })),
+      }));
+      return payload;
+    };
+    const assertReview = async (payload: ProjectCommunicationPreview) => {
+      await expect(generate).toBeEnabled();
+      await expect(page.getByLabel("Semaine du")).toHaveValue(payload.week_start);
+      await expect(page.locator(".preview-summary")).toContainText("Confirmation par projet");
+      await expect(page.locator(".preview-summary")).toContainText(`${payload.drafts.length} projet(s) à communiquer`);
+      const cards = page.locator(".draft-card");
+      await expect(cards).toHaveCount(payload.drafts.length);
+      expect(await cards.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-message-key"))))
+        .toEqual(payload.drafts.map((row) => row.message_key));
+      for (const [index, row] of payload.drafts.entries()) {
+        const card = cards.nth(index);
+        await expect(card.locator(".draft-subject")).toHaveValue(row.subject);
+        await expect(card.locator("textarea")).toHaveValue(row.body);
+        await expect(card.locator(".draft-include input")).toBeChecked();
+      }
+      if (payload.drafts.length === 0) {
+        await expect(page.locator(".preview-card .communications-empty"))
+          .toContainText("Aucun projet à communiquer pour cette version du planning.");
+      }
+      await expect(page.locator(".error-panel")).toHaveCount(0);
+    };
+    const assertPending = async () => {
+      await expect(generate).toBeDisabled();
+      await expect(page.locator(".preview-card .communications-empty")).toContainText("Aucune prévisualisation générée.");
+      await expect(page.locator(".draft-card")).toHaveCount(0);
+      await expect(page.locator(".preview-summary")).toHaveCount(0);
+      await expect(page.locator(".error-panel")).toHaveCount(0);
+    };
     const oldWeek = gate();
     const newWeek = gate();
+    let oldPayload!: ProjectCommunicationPreview;
+    let newPayload!: ProjectCommunicationPreview;
     await page.route("**/api/v1/communications/project-preview?**", async (route) => {
       const response = await route.fetch();
       const week = new URL(route.request().url()).searchParams.get("week_start");
+      expect([d1, otherWeek]).toContain(week);
       const pending = week === d1 ? oldWeek : newWeek;
+      if (week === d1) oldPayload = await capture(response, d1);
+      else newPayload = await capture(response, otherWeek);
       pending.arrive();
       await pending.held;
       await route.fulfill({ response });
@@ -1553,33 +1627,37 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
       await expect(page.locator(".preview-card .communications-empty")).toContainText("Aucune prévisualisation générée.");
       await generate.click();
       await newWeek.arrived;
-      const oldResponse = page.waitForResponse((response) =>
-        response.url().includes("project-preview?") && new URL(response.url()).searchParams.get("week_start") === d1);
+      expect(oldPayload.drafts.length).toBeGreaterThan(0);
+      expect(newPayload.snapshot_fingerprint).not.toBe(oldPayload.snapshot_fingerprint);
+      expect(newPayload.drafts.map(({ message_key, subject, body }) => ({ message_key, subject, body })))
+        .not.toEqual(oldPayload.drafts.map(({ message_key, subject, body }) => ({ message_key, subject, body })));
+      await assertPending();
+      await root.evaluate((element) => element.removeAttribute("data-preview-settled-week"));
       oldWeek.release();
-      await (await oldResponse).finished();
-      await expect(generate).toBeDisabled();
-      await expect(page.locator(".preview-card .communications-empty")).toContainText("Aucune prévisualisation générée.");
+      await expect(root).toHaveAttribute("data-preview-settled-week", d1);
+      await assertPending();
     } finally {
       oldWeek.release();
       newWeek.release();
     }
-    await expect(generate).toBeEnabled();
-    await expect(page.getByLabel("Semaine du")).toHaveValue(otherWeek);
-    await expect(page.locator(".preview-summary")).toContainText("Confirmation par projet");
-    await expect(page.locator(".draft-card")).toHaveCount(0);
+    await expect(root).toHaveAttribute("data-preview-settled-week", otherWeek);
+    await assertReview(newPayload);
 
     // A failed obsolete request must also leave the newer generation's ownership intact.
     await page.unroute("**/api/v1/communications/project-preview?**");
     const oldFailure = gate();
     const newerSuccess = gate();
+    let returnPayload!: ProjectCommunicationPreview;
     await page.route("**/api/v1/communications/project-preview?**", async (route) => {
       const week = new URL(route.request().url()).searchParams.get("week_start");
+      expect([d1, otherWeek]).toContain(week);
       if (week === otherWeek) {
         oldFailure.arrive();
         await oldFailure.held;
         await route.abort("failed");
       } else {
         const response = await route.fetch();
+        returnPayload = await capture(response, d1);
         newerSuccess.arrive();
         await newerSuccess.held;
         await route.fulfill({ response });
@@ -1591,18 +1669,18 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
       await page.getByLabel("Semaine du").fill(d1);
       await generate.click();
       await newerSuccess.arrived;
-      const requestFailed = page.waitForEvent("requestfailed", (request) =>
-        request.url().includes("project-preview?") && new URL(request.url()).searchParams.get("week_start") === otherWeek);
+      await assertPending();
+      await root.evaluate((element) => element.removeAttribute("data-preview-settled-week"));
       oldFailure.release();
-      await requestFailed;
-      await expect(generate).toBeDisabled();
-      await expect(page.locator(".error-panel")).toHaveCount(0);
+      await expect(root).toHaveAttribute("data-preview-settled-week", otherWeek);
+      await assertPending();
     } finally {
       oldFailure.release();
       newerSuccess.release();
     }
-    await expect(generate).toBeEnabled();
-    await expect(page.locator(".error-panel")).toHaveCount(0);
+    await expect(root).toHaveAttribute("data-preview-settled-week", d1);
+    await assertReview(returnPayload);
+    expect(returnPayload.snapshot_fingerprint).toBe(oldPayload.snapshot_fingerprint);
     await expect(draft.locator(".draft-subject")).toHaveValue(currentFullSubject);
     await closeContext(context);
   });
