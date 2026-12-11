@@ -1,6 +1,8 @@
 import { Browser, BrowserContext, Locator, Page, expect, test } from "@playwright/test";
 
 import { createClientId, type ClientCrypto } from "../src/clientId";
+import { createServer } from "vite";
+import type { CommunicationBatch, ProjectCommunicationPreview } from "../src/communicationsApi";
 
 const BASE_URL = process.env.RESOURCEPLANNER_E2E_BASE_URL || "http://127.0.0.1:8765";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1123,14 +1125,35 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     await expect(managerPhoneInput).toBeDisabled();
 
     await navigateMain(page, "Communications");
+    let holdPreview: (() => Promise<void>) | undefined;
+    let authoritativePreview: ProjectCommunicationPreview | undefined;
+    let lastSnapshot: string | undefined;
+    let lastPreviewIdentity: { week_start: string; mode: string; snapshot_fingerprint: string; baseline_fingerprint: string | null; add_generator_cc: boolean; generator_identity_fingerprint: string | null } | undefined;
     await page.route("**/api/v1/communications/project-preview?**", async (route) => {
       const response = await route.fetch();
       const payload = await response.json() as {
+        snapshot_fingerprint: string;
+        week_start: string;
+        mode: string;
+        baseline_fingerprint: string | null;
+        add_generator_cc: boolean;
+        generator_identity_fingerprint: string | null;
         drafts?: Array<{
           project_id: string;
           to_recipients: Array<{ display_name: string; email: string | null }>;
         }>;
       };
+      authoritativePreview = await response.json() as ProjectCommunicationPreview;
+      lastSnapshot = payload.snapshot_fingerprint;
+      lastPreviewIdentity = {
+        week_start: payload.week_start,
+        mode: payload.mode,
+        snapshot_fingerprint: payload.snapshot_fingerprint,
+        baseline_fingerprint: payload.baseline_fingerprint,
+        add_generator_cc: payload.add_generator_cc,
+        generator_identity_fingerprint: payload.generator_identity_fingerprint,
+      };
+      await holdPreview?.();
       const projectDraft = payload.drafts?.find((row) => row.project_id === "P-251");
       const managerRecipient = projectDraft?.to_recipients.find(
         (recipient) => recipient.email === testEmail("pm"),
@@ -1174,10 +1197,116 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     await expect(page.getByRole("button", { name: "Préparer le lot" })).toBeDisabled();
     await expect(page.locator(".communications-actions")).toContainText("Sélectionnez au moins un courriel");
     await expect(draft).toContainText("Exclu du lot");
-    await page.getByRole("button", { name: "Générer la prévisualisation" }).click();
-    await expect(inclusion).not.toBeChecked(); // Same snapshot: preserve the review.
-    await inclusion.check();
+    const generate = page.getByRole("button", { name: "Générer la prévisualisation" });
+    const originalSnapshot = lastSnapshot;
+    const originalIdentity = lastPreviewIdentity;
+    expect(originalSnapshot).toBeTruthy();
+    // Exercise the production reconciler with the actual server result, not a modified response.
+    // A hypothetical unrelated local review must not be matched by list position.
+    const serverPreview = authoritativePreview!;
+    // Load the production pure function through Vite so its API module receives import.meta.env.
+    const loader = await createServer({
+      configFile: false,
+      server: { middlewareMode: true, hmr: false },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      appType: "custom",
+    });
+    let reconcilePreviewReview: typeof import("../src/CommunicationsPage").reconcilePreviewReview;
+    try {
+      ({ reconcilePreviewReview } = await loader.ssrLoadModule("/src/CommunicationsPage.tsx"));
+    } finally {
+      await loader.close();
+    }
+    const initialReview = reconcilePreviewReview({ preview: null, drafts: [] }, serverPreview);
+    const messageKey = await draft.getAttribute("data-message-key");
+    const localDraft = initialReview.drafts.find((row) => row.message_key === messageKey)!;
+    expect(localDraft).toBeDefined();
+    const editedReview = { ...localDraft, include: false, subject: "Révision locale distincte" };
+    const unrelatedReview = { ...editedReview, message_key: "unrelated-local-review" };
+    expect(reconcilePreviewReview({ preview: serverPreview, drafts: [unrelatedReview] }, serverPreview).drafts).toEqual(initialReview.drafts);
+    const matchingReview = reconcilePreviewReview({ preview: serverPreview, drafts: [editedReview] }, serverPreview);
+    expect(matchingReview.drafts.find((row) => row.message_key === localDraft.message_key)?.subject).toBe(editedReview.subject);
+    expect(matchingReview.drafts.find((row) => row.message_key === localDraft.message_key)?.include).toBe(false);
+
+    const controlledRefresh = async (edit: () => Promise<void>) => {
+      let releasePreview!: () => void;
+      let previewArrived!: () => void;
+      const held = new Promise<void>((resolve) => { releasePreview = resolve; });
+      const arrived = new Promise<void>((resolve) => { previewArrived = resolve; });
+      holdPreview = async () => { previewArrived(); await held; };
+      await generate.click();
+      try {
+        await arrived;
+        expect(lastPreviewIdentity).toEqual(originalIdentity);
+        await expect(generate).toBeDisabled();
+        await edit();
+      } finally {
+        holdPreview = undefined;
+        releasePreview();
+      }
+      // The generation owns busy until the replacement has been applied.
+      await expect(generate).toBeEnabled();
+    };
+    await controlledRefresh(async () => {});
+    await expect(inclusion).not.toBeChecked(); // Same snapshot after replacement: preserve the review.
+    await controlledRefresh(async () => {
+      await expect(inclusion).not.toBeChecked();
+      await inclusion.check();
+      await expect(inclusion).toBeChecked();
+    });
+    await expect(inclusion).toBeChecked();
     await expect(page.getByRole("button", { name: "Préparer le lot" })).toBeEnabled();
+    const originalSubject = await draft.locator(".draft-subject").inputValue();
+    const originalBody = await draft.locator("textarea").inputValue();
+    await controlledRefresh(async () => {
+      await draft.locator(".draft-subject").fill("Révision pendant la génération");
+      await draft.locator("textarea").fill(originalBody + "\nRévision pendant la génération");
+      await inclusion.uncheck();
+    });
+    await expect(inclusion).not.toBeChecked();
+    await expect(draft.locator(".draft-subject")).toHaveValue("Révision pendant la génération");
+    await expect(draft.locator("textarea")).toHaveValue(originalBody + "\nRévision pendant la génération");
+    await expect(draft.getByTestId("project-html-preview")).toHaveCount(0);
+    await inclusion.check();
+    await expect(page.getByRole("button", { name: "Préparer le lot" })).toBeDisabled();
+    await draft.getByRole("button", { name: "Actualiser l’aperçu HTML" }).click();
+    await expect(draft.getByTestId("project-html-preview")).toContainText("Révision pendant la génération");
+    await expect(page.getByRole("button", { name: "Préparer le lot" })).toBeEnabled();
+    await controlledRefresh(async () => {});
+    await expect(draft.getByTestId("project-html-preview")).toContainText("Révision pendant la génération");
+    await expect(page.getByRole("button", { name: "Préparer le lot" })).toBeEnabled();
+    // An HTML render owned by the old draft cannot become the replacement draft's current HTML.
+    let releaseHtml!: () => void;
+    let htmlArrived!: () => void;
+    const heldHtml = new Promise<void>((resolve) => { releaseHtml = resolve; });
+    const arrivedHtml = new Promise<void>((resolve) => { htmlArrived = resolve; });
+    await page.route("**/api/v1/communications/project-preview-html", async (route) => {
+      const response = await route.fetch();
+      htmlArrived();
+      await heldHtml;
+      await route.fulfill({ response });
+    });
+    await draft.locator("textarea").fill(originalBody + "\nAncien rendu");
+    await draft.getByRole("button", { name: "Actualiser l’aperçu HTML" }).click();
+    const obsoleteHtml = page.waitForResponse((response) => response.url().endsWith("project-preview-html"));
+    try {
+      await arrivedHtml;
+      await controlledRefresh(async () => {
+        await draft.locator("textarea").fill(originalBody + "\nNouveau rendu");
+      });
+    } finally {
+      releaseHtml();
+    }
+    await (await obsoleteHtml).finished();
+    await page.unroute("**/api/v1/communications/project-preview-html");
+    await expect(draft.getByTestId("project-html-preview")).toHaveCount(0);
+    await expect(draft.locator("textarea")).toHaveValue(originalBody + "\nNouveau rendu");
+    await expect(page.getByRole("button", { name: "Préparer le lot" })).toBeDisabled();
+    await draft.getByRole("button", { name: "Actualiser l’aperçu HTML" }).click();
+    await expect(draft.getByTestId("project-html-preview")).toContainText("Nouveau rendu");
+    await expect(draft.getByTestId("project-html-preview")).not.toContainText("Ancien rendu");
+    await draft.locator(".draft-subject").fill(originalSubject);
+    await draft.locator("textarea").fill(originalBody);
     await expect(draft.locator(".draft-recipients")).toContainText(testEmail("pm"));
     await expect(draft.locator(".draft-recipients")).toContainText(testEmail("coord"));
     await expect(draft.locator(".draft-recipients")).toContainText(testEmail("alice"));
@@ -1195,9 +1324,29 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     await expect(draft.locator("textarea")).toHaveValue(/Chargé de projet Démo/);
     await expect(draft.locator("textarea")).not.toHaveValue(new RegExp(testPhone()));
 
-    await navigateMain(page, "Demandes");
-    await openDemandDetail(page, demandNumber);
-    const optedInEditor = page.locator(".demand-editor-form");
+    await draft.locator(".draft-subject").fill("Révision sans ajout du générateur");
+    await addGeneratorCc.check();
+    await expect(draft).toHaveCount(0);
+    await generate.click();
+    await expect(generate).toBeEnabled();
+    expect(lastPreviewIdentity?.add_generator_cc).toBe(true);
+    expect(lastPreviewIdentity?.generator_identity_fingerprint).not.toBe(originalIdentity?.generator_identity_fingerprint);
+    const generatorIdentity = lastPreviewIdentity!.generator_identity_fingerprint;
+    // Isolate generator identity independently of the CC option using hypothetical prior local state.
+    expect(reconcilePreviewReview({
+      preview: { ...serverPreview, generator_identity_fingerprint: generatorIdentity },
+      drafts: [editedReview],
+    }, serverPreview).drafts).toEqual(initialReview.drafts);
+    await expect(draft.locator(".draft-subject")).not.toHaveValue("Révision sans ajout du générateur");
+    await addGeneratorCc.uncheck();
+    await generate.click();
+    await expect(generate).toBeEnabled();
+    expect(lastPreviewIdentity).toEqual(originalIdentity);
+
+    await draft.locator(".draft-subject").fill("Révision du snapshot précédent");
+    const editorContext = await openAs(browser, "COORDINATOR");
+    await openDemandDetail(editorContext.page, demandNumber);
+    const optedInEditor = editorContext.page.locator(".demand-editor-form");
     const optedInCheckbox = optedInEditor.getByRole("checkbox", {
       name: "Include project manager's contact number",
     });
@@ -1210,12 +1359,14 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     await optedInPhone.fill(testPhone());
     await optedInEditor.getByRole("button", { name: "Enregistrer les modifications" }).click();
     await expect(
-      page.locator(".demand-notice").filter({ hasText: "Modification enregistrée." }),
+      editorContext.page.locator(".demand-notice").filter({ hasText: "Modification enregistrée." }),
     ).toBeVisible();
+    await closeContext(editorContext.context);
 
-    await navigateMain(page, "Communications");
-    await page.getByLabel("Semaine du").fill(d1);
-    await page.getByRole("button", { name: "Générer la prévisualisation" }).click();
+    await generate.click();
+    await expect(generate).toBeEnabled();
+    expect(lastSnapshot).not.toBe(originalSnapshot);
+    await expect(draft.locator(".draft-subject")).not.toHaveValue("Révision du snapshot précédent");
     await expect(draft.locator("textarea")).toHaveValue(/Chargé de projet Démo/);
     await expect(draft.locator("textarea")).toHaveValue(new RegExp(testPhone()));
     await draft.locator(".draft-subject").fill("Confirmation E2E — P-251 — révisée");
@@ -1304,6 +1455,10 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     await expect(page.locator(".batch-row").first()).toContainText("SMTP : SENT");
     await expect(page.locator(".batch-row").first().getByRole("button", { name: "Envoyer par SMTP" })).toHaveCount(0);
 
+    await generate.click();
+    await expect(generate).toBeEnabled();
+    const fullSubject = await draft.locator(".draft-subject").inputValue();
+    await draft.locator(".draft-subject").fill("Révision seulement en confirmation");
     await expect(deltaPreviewButton).toBeEnabled();
     await deltaPreviewButton.click();
     await expect(page.locator(".preview-summary")).toContainText("Modification de planning");
@@ -1315,7 +1470,517 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     await page.getByRole("button", { name: "Générer la prévisualisation" }).click();
     await expect(page.locator(".preview-summary")).toContainText("Confirmation par projet");
     await expect(page.locator(".draft-card").filter({ hasText: "Projet P-251" }).first()).toBeVisible();
+    await expect(draft.locator(".draft-subject")).toHaveValue(fullSubject);
+
+    // Advance an actual communicated baseline in the disposable fixture. The current snapshot is
+    // unchanged between the two delta previews, but the reference snapshot is not.
+    const baselineEditor = await openAs(browser, "COORDINATOR");
+    await openDemandDetail(baselineEditor.page, demandNumber);
+    const baselinePhone = baselineEditor.page.locator(".demand-editor-form label")
+      .filter({ hasText: "Include project manager's contact number" }).locator('input[type="tel"]');
+    await baselinePhone.fill(testPhone().replace("0199", "0198"));
+    await baselineEditor.page.locator(".demand-editor-form").getByRole("button", { name: "Enregistrer les modifications" }).click();
+    await expect(baselineEditor.page.locator(".demand-notice").filter({ hasText: "Modification enregistrée." })).toBeVisible();
+    await generate.click();
+    await expect(generate).toBeEnabled();
+    const changedFull = authoritativePreview!;
+    await draft.locator(".draft-subject").fill("Révision réservée au mode complet");
+    await deltaPreviewButton.click();
+    await expect(generate).toBeEnabled();
+    const deltaBefore = authoritativePreview!;
+    expect(deltaBefore.mode).toBe("project_planning_change");
+    expect(deltaBefore.snapshot_fingerprint).toBe(changedFull.snapshot_fingerprint);
+    await expect(draft.locator(".draft-subject")).not.toHaveValue("Révision réservée au mode complet");
+    await draft.locator(".draft-subject").fill("Révision avant changement de référence");
+
+    await navigateMain(baselineEditor.page, "Communications");
+    await baselineEditor.page.getByLabel("Semaine du").fill(d1);
+    await baselineEditor.page.getByRole("button", { name: "Générer la prévisualisation" }).click();
+    await expect(baselineEditor.page.getByRole("button", { name: "Préparer le lot" })).toBeEnabled();
+    await baselineEditor.page.getByRole("button", { name: "Préparer le lot" }).click();
+    await expect(baselineEditor.page.locator(".communications-notice")).toContainText("Lot projet préparé");
+    const referenceBatch = baselineEditor.page.locator(".batch-row").filter({ hasText: "PREPARED" }).first();
+    await referenceBatch.getByRole("button", { name: "Approuver" }).click();
+    await expect(baselineEditor.page.locator(".communications-notice")).toContainText("Lot projet approuvé");
+    const approvedReference = baselineEditor.page.locator(".batch-row").filter({ hasText: "APPROVED" }).first();
+    await approvedReference.getByRole("button", { name: "Confirmer communiqué" }).click();
+    await expect(baselineEditor.page.locator(".communications-notice")).toContainText("Lot projet confirmé comme communiqué");
+    await closeContext(baselineEditor.context);
+
+    await deltaPreviewButton.click();
+    await expect(generate).toBeEnabled();
+    const deltaAfter = authoritativePreview!;
+    expect(deltaAfter.snapshot_fingerprint).toBe(deltaBefore.snapshot_fingerprint);
+    expect(deltaAfter.baseline_fingerprint).not.toBe(deltaBefore.baseline_fingerprint);
+    await expect(page.locator(".draft-card")).toHaveCount(0);
+    // Independently exercise the baseline predicate with real reference identities and a
+    // hypothetical prior local review. This does not alter any server response.
+    const deltaReview = reconcilePreviewReview({ preview: null, drafts: [] }, deltaBefore);
+    const localDelta = { ...deltaReview.drafts[0], include: false, subject: "Révision ancienne référence" };
+    expect(reconcilePreviewReview({
+      preview: { ...deltaBefore, baseline_fingerprint: deltaAfter.baseline_fingerprint },
+      drafts: [localDelta],
+    }, deltaBefore).drafts).toEqual(deltaReview.drafts);
+    await generate.click();
+    await expect(generate).toBeEnabled();
+    const currentFullSubject = await draft.locator(".draft-subject").inputValue();
+
+    // A real old-week response must not replace the new week's review or end its generation.
+    await expect(generate).toBeEnabled();
+    await page.unroute("**/api/v1/communications/project-preview?**");
+    const otherWeek = new Date(Date.parse(d1) + 7 * 86400000).toISOString().slice(0, 10);
+    const gate = () => {
+      let release!: () => void;
+      let arrive!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+      return { release, arrive, held, arrived };
+    };
+    // Observe consumption (JSON parsing or fetch rejection) in the actual browser,
+    // rather than treating delivery of network bytes as completion of the UI handler.
+    // Two animation frames give the resulting React update a render opportunity.
+    // No response, promise result, or application state is replaced.
+    await page.evaluate(() => {
+      const originalFetch = window.fetch;
+      const observed = (week: string) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          document.documentElement.setAttribute("data-preview-settled-week", week);
+        }));
+      };
+      window.fetch = (...args) => {
+        const pending = originalFetch(...args);
+        const url = new URL(String(args[0]), location.href);
+        if (url.pathname !== "/api/v1/communications/project-preview") return pending;
+        const week = url.searchParams.get("week_start")!;
+        void pending.then((response) => {
+          const json = response.json.bind(response);
+          response.json = () => {
+            const parsed = json();
+            void parsed.then(() => observed(week), () => observed(week));
+            return parsed;
+          };
+        }, () => observed(week));
+        return pending;
+      };
+    });
+    const root = page.locator("html");
+    const capture = async (response: { ok(): boolean; json(): Promise<unknown> }, week: string) => {
+      expect(response.ok()).toBeTruthy();
+      const payload = await response.json() as ProjectCommunicationPreview;
+      expect(payload.week_start).toBe(week);
+      expect(payload.mode).toBe("project_confirmation");
+      expect(payload.drafts.every((row) => row.week_start === week)).toBeTruthy();
+      console.log("Obsolete-week response", JSON.stringify({
+        week, snapshot: payload.snapshot_fingerprint,
+        drafts: payload.drafts.map(({ message_key, subject, content_fingerprint }) =>
+          ({ message_key, subject, content_fingerprint })),
+      }));
+      return payload;
+    };
+    const assertReview = async (payload: ProjectCommunicationPreview) => {
+      await expect(generate).toBeEnabled();
+      await expect(page.getByLabel("Semaine du")).toHaveValue(payload.week_start);
+      await expect(page.locator(".preview-summary")).toContainText("Confirmation par projet");
+      await expect(page.locator(".preview-summary")).toContainText(`${payload.drafts.length} projet(s) à communiquer`);
+      const cards = page.locator(".draft-card");
+      await expect(cards).toHaveCount(payload.drafts.length);
+      expect(await cards.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-message-key"))))
+        .toEqual(payload.drafts.map((row) => row.message_key));
+      for (const [index, row] of payload.drafts.entries()) {
+        const card = cards.nth(index);
+        await expect(card.locator(".draft-subject")).toHaveValue(row.subject);
+        await expect(card.locator("textarea")).toHaveValue(row.body);
+        await expect(card.locator(".draft-include input")).toBeChecked();
+      }
+      if (payload.drafts.length === 0) {
+        await expect(page.locator(".preview-card .communications-empty"))
+          .toContainText("Aucun projet à communiquer pour cette version du planning.");
+      }
+      await expect(page.locator(".error-panel")).toHaveCount(0);
+    };
+    const assertPending = async () => {
+      await expect(generate).toBeDisabled();
+      await expect(page.locator(".preview-card .communications-empty")).toContainText("Aucune prévisualisation générée.");
+      await expect(page.locator(".draft-card")).toHaveCount(0);
+      await expect(page.locator(".preview-summary")).toHaveCount(0);
+      await expect(page.locator(".error-panel")).toHaveCount(0);
+    };
+    const oldWeek = gate();
+    const newWeek = gate();
+    let oldPayload!: ProjectCommunicationPreview;
+    let newPayload!: ProjectCommunicationPreview;
+    await page.route("**/api/v1/communications/project-preview?**", async (route) => {
+      const response = await route.fetch();
+      const week = new URL(route.request().url()).searchParams.get("week_start");
+      expect([d1, otherWeek]).toContain(week);
+      const pending = week === d1 ? oldWeek : newWeek;
+      if (week === d1) oldPayload = await capture(response, d1);
+      else newPayload = await capture(response, otherWeek);
+      pending.arrive();
+      await pending.held;
+      await route.fulfill({ response });
+    });
+    await generate.click();
+    try {
+      await oldWeek.arrived;
+      await page.getByLabel("Semaine du").fill(otherWeek);
+      await expect(page.locator(".preview-card .communications-empty")).toContainText("Aucune prévisualisation générée.");
+      await generate.click();
+      await newWeek.arrived;
+      expect(oldPayload.drafts.length).toBeGreaterThan(0);
+      expect(newPayload.snapshot_fingerprint).not.toBe(oldPayload.snapshot_fingerprint);
+      expect(newPayload.drafts.map(({ message_key, subject, body }) => ({ message_key, subject, body })))
+        .not.toEqual(oldPayload.drafts.map(({ message_key, subject, body }) => ({ message_key, subject, body })));
+      await assertPending();
+      await root.evaluate((element) => element.removeAttribute("data-preview-settled-week"));
+      oldWeek.release();
+      await expect(root).toHaveAttribute("data-preview-settled-week", d1);
+      await assertPending();
+    } finally {
+      oldWeek.release();
+      newWeek.release();
+    }
+    await expect(root).toHaveAttribute("data-preview-settled-week", otherWeek);
+    await assertReview(newPayload);
+
+    // A failed obsolete request must also leave the newer generation's ownership intact.
+    await page.unroute("**/api/v1/communications/project-preview?**");
+    const oldFailure = gate();
+    const newerSuccess = gate();
+    let returnPayload!: ProjectCommunicationPreview;
+    await page.route("**/api/v1/communications/project-preview?**", async (route) => {
+      const week = new URL(route.request().url()).searchParams.get("week_start");
+      expect([d1, otherWeek]).toContain(week);
+      if (week === otherWeek) {
+        oldFailure.arrive();
+        await oldFailure.held;
+        await route.abort("failed");
+      } else {
+        const response = await route.fetch();
+        returnPayload = await capture(response, d1);
+        newerSuccess.arrive();
+        await newerSuccess.held;
+        await route.fulfill({ response });
+      }
+    });
+    await generate.click();
+    try {
+      await oldFailure.arrived;
+      await page.getByLabel("Semaine du").fill(d1);
+      await generate.click();
+      await newerSuccess.arrived;
+      await assertPending();
+      await root.evaluate((element) => element.removeAttribute("data-preview-settled-week"));
+      oldFailure.release();
+      await expect(root).toHaveAttribute("data-preview-settled-week", otherWeek);
+      await assertPending();
+    } finally {
+      oldFailure.release();
+      newerSuccess.release();
+    }
+    await expect(root).toHaveAttribute("data-preview-settled-week", d1);
+    await assertReview(returnPayload);
+    expect(returnPayload.snapshot_fingerprint).toBe(oldPayload.snapshot_fingerprint);
+    await expect(draft.locator(".draft-subject")).toHaveValue(currentFullSubject);
     await closeContext(context);
+  });
+
+  await test.step("preparation and batch reloads retain originating week and submitted review ownership", async () => {
+    const { context, page } = await openAs(browser, "COORDINATOR");
+    const origin = localIso(addDays(new Date(d1 + "T12:00:00"), 35));
+    const later = localIso(addDays(new Date(d1 + "T12:00:00"), 42));
+    const seeded = await page.request.post("/api/v1/quick-shifts", {
+      data: { project_number: "P-251", technician: "Alice", day: origin, hours: 1 },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(201);
+    const listUrl = (week: string) => `/api/v1/communications/project-batches?week_start=${week}`;
+    const list = async (week: string): Promise<CommunicationBatch[]> => {
+      const response = await page.request.get(listUrl(week));
+      expect(response.ok()).toBeTruthy();
+      const rows = await response.json() as CommunicationBatch[];
+      expect(rows.every((row) => row.week_start === week)).toBeTruthy();
+      return rows;
+    };
+    expect(await list(origin)).toEqual([]);
+    expect(await list(later)).toEqual([]);
+    await navigateMain(page, "Communications");
+    const week = page.getByLabel("Semaine du");
+    const generate = page.getByRole("button", { name: "Générer la prévisualisation" });
+    const prepare = page.getByRole("button", { name: "Préparer le lot" });
+    const cards = page.locator(".draft-card");
+    const draft = cards.filter({ hasText: "Projet P-251" });
+    const subject = draft.locator(".draft-subject");
+    const body = draft.locator("textarea");
+    const inclusion = draft.locator(".draft-include input");
+    const batches = page.locator(".batch-row");
+    const error = page.locator(".error-panel");
+    const notice = page.locator(".communications-notice");
+    // Observe actual JSON consumption (including error payloads), then a render opportunity.
+    // The observer never replaces a response or an application promise result.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      let sequence = 0;
+      window.fetch = (...args) => {
+        const pending = original(...args);
+        const url = new URL(String(args[0]), location.href);
+        if (!url.pathname.startsWith("/api/v1/communications/project-batches")) return pending;
+        const id = ++sequence;
+        const root = document.documentElement;
+        root.setAttribute(`data-batch-request-${id}`, `${args[1]?.method ?? "GET"}:${url.pathname}${url.search}`);
+        const settled = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+          root.setAttribute(`data-batch-settled-${id}`, "true");
+        }));
+        void pending.then((response) => {
+          const json = response.json.bind(response);
+          response.json = () => {
+            const parsed = json();
+            void parsed.then(settled, settled);
+            return parsed;
+          };
+        }, settled);
+        return pending;
+      };
+    });
+    const holdResponse = async (pattern: string, status: number, abortDelivery = false) => {
+      let arrive!: () => void;
+      let release!: () => void;
+      const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let payload: unknown;
+      let requestId: string | undefined;
+      await page.route(pattern, async (route) => {
+        try {
+          const url = new URL(route.request().url());
+          const key = `${route.request().method()}:${url.pathname}${url.search}`;
+          requestId = await page.locator("html").evaluate((node, value) =>
+            Array.from(node.attributes).reverse().find((attr) =>
+              attr.name.startsWith("data-batch-request-") && attr.value === value
+            )?.name.slice("data-batch-request-".length), key);
+          expect(requestId).toBeDefined();
+          const response = await route.fetch();
+          expect(response.status()).toBe(status);
+          payload = await response.json();
+          arrive();
+          await held;
+          if (abortDelivery) await route.abort("failed");
+          else await route.fulfill({ response });
+        } finally {
+          arrive();
+        }
+      }, { times: 1 });
+      return { arrived, release, payload: () => payload, requestId: () => requestId };
+    };
+    const releaseAndObserve = async (gate: { release(): void; requestId(): string | undefined }) => {
+      const id = gate.requestId();
+      expect(id).toBeDefined();
+      gate.release();
+      await expect(page.locator("html")).toHaveAttribute(`data-batch-settled-${id}`, "true");
+    };
+    const selectWeek = async (date: string) => {
+      const response = page.waitForResponse((row) => row.url().endsWith(listUrl(date)));
+      await week.fill(date);
+      const actual = await response;
+      expect(actual.ok()).toBeTruthy();
+      return await actual.json() as CommunicationBatch[];
+    };
+    const generateReview = async (text: string) => {
+      await generate.click();
+      await expect(prepare).toBeEnabled();
+      await expect(draft).toHaveCount(1);
+      await subject.fill(text);
+    };
+    const assertLocked = async (text: string, submittedBody: string) => {
+      await expect(subject).toHaveValue(text);
+      await expect(body).toHaveValue(submittedBody);
+      await expect(inclusion).toBeChecked();
+      await expect(subject).toBeDisabled();
+      await expect(body).toBeDisabled();
+      await expect(inclusion).toBeDisabled();
+      await expect(week).toBeEnabled();
+      await expect(generate).toBeDisabled();
+    };
+    const assertUncontaminated = async (date: string, count: number) => {
+      await expect(week).toHaveValue(date);
+      await expect(batches).toHaveCount(count);
+      await expect(cards).toHaveCount(0);
+      await expect(notice).toHaveCount(0);
+      await expect(error).toHaveCount(0);
+    };
+    const postPattern = "**/api/v1/communications/project-batches";
+    const firstSubject = "R1b review submitted";
+    try {
+      expect(await selectWeek(origin)).toEqual([]);
+      await generateReview(firstSubject);
+      const submittedBody = await body.inputValue();
+      const prepared = await holdResponse(postPattern, 201);
+      await prepare.click();
+      try {
+        await prepared.arrived;
+        const saved = prepared.payload() as CommunicationBatch;
+        expect(saved.week_start).toBe(origin);
+        expect(saved.messages[0].subject).toBe(firstSubject);
+        expect(saved.messages[0].body).toBe(submittedBody);
+        await assertLocked(firstSubject, submittedBody);
+        expect(await selectWeek(later)).toEqual([]);
+        await assertUncontaminated(later, 0);
+        await expect(generate).toBeDisabled();
+        await releaseAndObserve(prepared);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(later, 0);
+        await expect(page.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+        expect((await list(origin)).map((row) => row.id)).toContain(saved.id);
+        expect((await selectWeek(origin)).map((row) => row.id)).toContain(saved.id);
+        await expect(batches).toContainText(firstSubject);
+        await expect(page.getByRole("button", { name: "Approuver" })).toBeEnabled();
+      } finally {
+        prepared.release();
+      }
+
+      // A genuine duplicate response is a real backend rejection, not fabricated success.
+      const failedSubject = "R1b rejected review retained";
+      await generateReview(failedSubject);
+      const failedBody = await body.inputValue();
+      const rejected = await holdResponse(postPattern, 409);
+      await prepare.click();
+      try {
+        await rejected.arrived;
+        expect(rejected.payload()).toMatchObject({ error: { code: "project_communication_batch_duplicate" } });
+        await assertLocked(failedSubject, failedBody);
+        await releaseAndObserve(rejected);
+        await expect(error).toContainText("Un lot projet existe déjà");
+        await expect(subject).toBeEnabled();
+        await expect(body).toBeEnabled();
+        await expect(inclusion).toBeEnabled();
+        await expect(subject).toHaveValue(failedSubject);
+        await expect(body).toHaveValue(failedBody);
+        await expect(inclusion).toBeChecked();
+        await subject.fill("R1b editable after rejection");
+        await expect(subject).toHaveValue("R1b editable after rejection");
+      } finally {
+        rejected.release();
+      }
+
+      const obsoleteFailure = await holdResponse(postPattern, 409);
+      await prepare.click();
+      try {
+        await obsoleteFailure.arrived;
+        expect(await selectWeek(later)).toEqual([]);
+        await assertUncontaminated(later, 0);
+        const returned = await selectWeek(origin);
+        await expect(batches).toContainText(firstSubject);
+        await expect(generate).toBeDisabled();
+        await releaseAndObserve(obsoleteFailure);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(origin, returned.length);
+      } finally {
+        obsoleteFailure.release();
+      }
+
+      // Shared batch-action caller: the actual cancellation commits, but its response
+      // cannot repopulate a different selected week's list or publish a stale notice.
+      const persisted = (await list(origin))[0];
+      const cancelled = await holdResponse(`**/project-batches/${persisted.id}/cancel`, 200);
+      await batches.getByRole("button", { name: "Annuler", exact: true }).click();
+      try {
+        await cancelled.arrived;
+        expect((cancelled.payload() as CommunicationBatch).status).toBe("CANCELLED");
+        expect(await selectWeek(later)).toEqual([]);
+        await releaseAndObserve(cancelled);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(later, 0);
+      } finally {
+        cancelled.release();
+      }
+
+      // Hold the earlier list captured on returning to the same week, then let a
+      // new preparation and its fresh reload finish before releasing that stale list.
+      const oldList = await holdResponse(`**${listUrl(origin)}`, 200);
+      await week.fill(origin);
+      try {
+        await oldList.arrived;
+        expect((oldList.payload() as CommunicationBatch[]).map((row) => row.status)).toEqual(["CANCELLED"]);
+        await generateReview("R1b same-week replacement");
+        await prepare.click();
+        await expect(notice).toContainText("Lot projet préparé");
+        await expect(generate).toBeEnabled();
+        const latest = await list(origin);
+        expect(latest.map((row) => row.status).sort()).toEqual(["CANCELLED", "PREPARED"]);
+        await expect(batches).toHaveCount(latest.length);
+        await expect(batches.filter({ hasText: "R1b same-week replacement" })).toContainText("PREPARED");
+        await releaseAndObserve(oldList);
+        await expect(batches).toHaveCount(latest.length);
+        await expect(batches.filter({ hasText: "R1b same-week replacement" })).toContainText("PREPARED");
+      } finally {
+        oldList.release();
+      }
+
+      // Return to the originating week before the persisted preparation response
+      // arrives: the current selection may refresh, but the old action cannot own
+      // a notice or the returned review.
+      const latestPrepared = (await list(origin)).find((row) => row.status === "PREPARED")!;
+      const cancelForReturn = await page.request.post(
+        `/api/v1/communications/project-batches/${latestPrepared.id}/cancel`,
+      );
+      expect(cancelForReturn.ok(), await cancelForReturn.text()).toBeTruthy();
+      await generateReview("R1b preparation after week return");
+      const returningPreparation = await holdResponse(postPattern, 201);
+      await prepare.click();
+      try {
+        await returningPreparation.arrived;
+        const saved = returningPreparation.payload() as CommunicationBatch;
+        expect(saved.week_start).toBe(origin);
+        expect(await selectWeek(later)).toEqual([]);
+        const returned = await selectWeek(origin);
+        expect(returned.map((row) => row.id)).toContain(saved.id);
+        await expect(batches.filter({ hasText: "R1b preparation after week return" })).toContainText("PREPARED");
+        await expect(generate).toBeDisabled();
+        const freshReload = page.waitForResponse((row) => row.url().endsWith(listUrl(origin)));
+        await releaseAndObserve(returningPreparation);
+        expect((await (await freshReload).json() as CommunicationBatch[]).map((row) => row.id)).toContain(saved.id);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(origin, returned.length);
+        await expect(batches.filter({ hasText: "R1b preparation after week return" })).toContainText("PREPARED");
+      } finally {
+        returningPreparation.release();
+      }
+
+      // A stale list can also arrive after navigating away and back to the same date.
+      expect(await selectWeek(later)).toEqual([]);
+      const returningList = await holdResponse(`**${listUrl(origin)}`, 200);
+      await week.fill(origin);
+      try {
+        await returningList.arrived;
+        expect(await selectWeek(later)).toEqual([]);
+        const current = (await list(origin)).find((row) => row.status === "PREPARED")!;
+        const cancelledByAnotherContext = await page.request.post(
+          `/api/v1/communications/project-batches/${current.id}/cancel`,
+        );
+        expect(cancelledByAnotherContext.ok(), await cancelledByAnotherContext.text()).toBeTruthy();
+        const rows = await selectWeek(origin);
+        expect(rows.every((row) => row.status === "CANCELLED")).toBeTruthy();
+        await expect(batches.filter({ hasText: "CANCELLED" })).toHaveCount(rows.length);
+        await releaseAndObserve(returningList);
+        await expect(batches.filter({ hasText: "CANCELLED" })).toHaveCount(rows.length);
+        await expect(page.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+      } finally {
+        returningList.release();
+      }
+      // A discarded list's network failure must not overwrite the current list or its errors.
+      expect(await selectWeek(later)).toEqual([]);
+      const obsoleteListFailure = await holdResponse(`**${listUrl(origin)}`, 200, true);
+      await week.fill(origin);
+      try {
+        await obsoleteListFailure.arrived;
+        expect(await selectWeek(later)).toEqual([]);
+        await releaseAndObserve(obsoleteListFailure);
+        await assertUncontaminated(later, 0);
+      } finally {
+        obsoleteListFailure.release();
+      }
+      console.log("R1b preparation ownership verified", origin, later);
+    } finally {
+      await closeContext(context);
+    }
   });
 
   await test.step("demand history exposes backend audit actors", async () => {
