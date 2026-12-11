@@ -105,10 +105,19 @@ export function reconcilePreviewReview(current: ReviewState, row: ProjectCommuni
   };
 }
 
+type WeekSelection = { week: string };
+type ActionOwner = { selection: WeekSelection };
+
 type BatchAction = "approve" | "create-drafts" | "send-smtp" | "cancel" | "mark-communicated";
 
 export default function CommunicationsPage() {
   const [weekStart, setWeekStart] = useState(nextMondayIso);
+  // A new selection identity is allocated even when navigation returns to the same date.
+  const selection = useRef<WeekSelection>({ week: weekStart });
+  const batchRequest = useRef<object | null>(null);
+  const mounted = useRef(false);
+  const actionOwner = useRef<ActionOwner | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [batches, setBatches] = useState<CommunicationBatch[]>([]);
   const [{ preview, drafts }, setReview] = useState<ReviewState>({ preview: null, drafts: [] });
   const previewGeneration = useRef(0);
@@ -151,19 +160,59 @@ export default function CommunicationsPage() {
     (batch) => batch.status === "COMMUNICATED" && batch.model_version === "project_v2",
   );
 
-  async function reloadBatches() {
-    setBatches(await listProjectCommunicationBatches(weekStart));
+  async function reloadBatches(owner: WeekSelection, fallback = "Impossible de charger les communications.") {
+    if (selection.current !== owner) return;
+    const request = {};
+    batchRequest.current = request;
+    const ownsRequest = () => selection.current === owner && batchRequest.current === request;
+    try {
+      const rows = await listProjectCommunicationBatches(owner.week);
+      if (ownsRequest()) setBatches(rows);
+    } catch (reason) {
+      if (ownsRequest()) setError(reason instanceof Error ? reason.message : fallback);
+    }
+  }
+
+  function beginAction(isPreparation = false): ActionOwner | null {
+    if (actionOwner.current) return null;
+    const owner = { selection: selection.current };
+    actionOwner.current = owner;
+    setBusy(true);
+    setPreparing(isPreparation);
+    setError(null);
+    setNotice(null);
+    return owner;
+  }
+
+  function ownsAction(owner: ActionOwner) {
+    return actionOwner.current === owner && selection.current === owner.selection;
+  }
+
+  function finishAction(owner: ActionOwner) {
+    // Keep the existing single-action lock across navigation until its holder settles.
+    if (actionOwner.current !== owner) return;
+    actionOwner.current = null;
+    setPreparing(false);
+    setBusy(false);
+  }
+
+  async function reloadAfterAction(owner: ActionOwner, fallback: string) {
+    // A legitimate persisted operation may complete after leaving and returning to
+    // its week. Request a fresh list for the *current* selection, never reuse its
+    // obsolete response or publish the obsolete operation's notice/review.
+    const current = selection.current;
+    if (mounted.current && actionOwner.current === owner && current.week === owner.selection.week) {
+      await reloadBatches(current, fallback);
+    }
   }
 
   useEffect(() => {
-    let active = true;
-    void listProjectCommunicationBatches(weekStart).then((rows) => {
-      if (active) setBatches(rows);
-    }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : "Impossible de charger les communications.");
-    });
+    mounted.current = true;
+    const owner = selection.current;
+    void reloadBatches(owner);
     return () => {
-      active = false;
+      mounted.current = false;
+      if (selection.current === owner) selection.current = { week: owner.week };
       ++previewGeneration.current;
       ++reviewGeneration.current;
       htmlRequests.current.clear();
@@ -230,10 +279,9 @@ export default function CommunicationsPage() {
   }
 
   async function prepare() {
-    if (!preview) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
+    if (!preview || preview.week_start !== selection.current.week) return;
+    const owner = beginAction(true);
+    if (!owner) return;
     try {
       await prepareProjectCommunicationBatch(
         preview.week_start,
@@ -246,14 +294,16 @@ export default function CommunicationsPage() {
         preview.add_generator_cc,
         preview.generator_identity_fingerprint,
       );
-      setNotice("Lot projet préparé. Aucun message n’a été envoyé.");
-      clearReview();
-      setAddGeneratorCc(false);
-      await reloadBatches();
+      if (ownsAction(owner)) {
+        setNotice("Lot projet préparé. Aucun message n’a été envoyé.");
+        clearReview();
+        setAddGeneratorCc(false);
+      }
+      await reloadAfterAction(owner, "Préparation impossible.");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Préparation impossible.");
+      if (ownsAction(owner)) setError(reason instanceof Error ? reason.message : "Préparation impossible.");
     } finally {
-      setBusy(false);
+      finishAction(owner);
     }
   }
 
@@ -264,26 +314,27 @@ export default function CommunicationsPage() {
   }
 
   async function retryDraftDownload(batch: CommunicationBatch) {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
+    if (batch.week_start !== selection.current.week) return;
+    const owner = beginAction();
+    if (!owner) return;
     try {
       const filename = await downloadDraftCopies(batch.id);
-      setNotice(
+      if (ownsAction(owner)) setNotice(
         `Copie des brouillons téléchargée (${filename}) sans recréer de brouillon M365.`,
       );
     } catch (reason) {
-      setError(
+      if (ownsAction(owner)) setError(
         reason instanceof Error
           ? `Téléchargement des brouillons impossible : ${reason.message}`
           : "Téléchargement des brouillons impossible.",
       );
     } finally {
-      setBusy(false);
+      finishAction(owner);
     }
   }
 
   async function batchAction(batch: CommunicationBatch, action: BatchAction) {
+    if (batch.week_start !== selection.current.week) return;
     if (action === "create-drafts") {
       const included = batch.messages.filter((message) => message.included).length;
       const confirmed = window.confirm(
@@ -304,28 +355,27 @@ export default function CommunicationsPage() {
       if (!confirmed) return;
     }
 
-    setBusy(true);
-    setError(null);
-    setNotice(null);
+    const owner = beginAction();
+    if (!owner) return;
     try {
       const updated = await projectCommunicationBatchAction(batch.id, action);
       if (action === "create-drafts") {
         try {
           const filename = await downloadDraftCopies(updated.id);
-          setNotice(
+          if (ownsAction(owner)) setNotice(
             `${updated.drafts_created_count} brouillon(s) M365 créé(s). Copie téléchargée : ${filename}. Aucun courriel n’a été envoyé.`,
           );
         } catch (downloadReason) {
-          setNotice(
+          if (ownsAction(owner)) setNotice(
             `${updated.drafts_created_count} brouillon(s) M365 créé(s). Aucun courriel n’a été envoyé.`,
           );
-          setError(
+          if (ownsAction(owner)) setError(
             downloadReason instanceof Error
               ? `Brouillons M365 créés, mais le téléchargement a échoué : ${downloadReason.message}. Utilisez « Télécharger brouillons » pour réessayer sans les recréer.`
               : "Brouillons M365 créés, mais le téléchargement a échoué. Utilisez « Télécharger brouillons » pour réessayer sans les recréer.",
           );
         }
-      } else {
+      } else if (ownsAction(owner)) {
         setNotice(
           action === "approve"
             ? "Lot projet approuvé. Aucun message n’a été envoyé."
@@ -345,11 +395,11 @@ export default function CommunicationsPage() {
                 : "Lot projet annulé.",
         );
       }
-      await reloadBatches();
+      await reloadAfterAction(owner, "Action impossible.");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Action impossible.");
+      if (ownsAction(owner)) setError(reason instanceof Error ? reason.message : "Action impossible.");
     } finally {
-      setBusy(false);
+      finishAction(owner);
     }
   }
 
@@ -370,11 +420,15 @@ export default function CommunicationsPage() {
             type="date"
             value={weekStart}
             onChange={(event) => {
+              if (event.target.value === selection.current.week) return;
+              selection.current = { week: event.target.value };
+              batchRequest.current = null;
               clearReview();
               setWeekStart(event.target.value);
               setBatches([]);
               setAddGeneratorCc(false);
               setError(null);
+              setNotice(null);
             }}
           />
         </label>
@@ -483,6 +537,7 @@ export default function CommunicationsPage() {
                           <input
                             type="checkbox"
                             checked={draft.include}
+                            disabled={preparing}
                             onChange={(event) => {
                               const include = event.target.checked;
                               setDrafts((rows) => rows.map((row) =>
@@ -552,7 +607,7 @@ export default function CommunicationsPage() {
                         <input
                           className="draft-subject"
                           value={draft.subject}
-                          disabled={!draft.include}
+                          disabled={preparing || !draft.include}
                           onChange={(event) => {
                             const subject = event.target.value;
                             setDrafts((rows) => rows.map((row) =>
@@ -566,7 +621,7 @@ export default function CommunicationsPage() {
                         <textarea
                           rows={11}
                           value={draft.body}
-                          disabled={!draft.include}
+                          disabled={preparing || !draft.include}
                           onChange={(event) => {
                             const body = event.target.value;
                             setDrafts((rows) => rows.map((row) =>
@@ -593,7 +648,7 @@ export default function CommunicationsPage() {
                           <button
                             type="button"
                             className="secondary"
-                            disabled={!draft.include || draft.htmlPreviewBusy || !draft.htmlPreviewStale}
+                            disabled={preparing || !draft.include || draft.htmlPreviewBusy || !draft.htmlPreviewStale}
                             onClick={() => void refreshHtmlPreview(draft)}
                           >
                             {draft.htmlPreviewBusy ? "Actualisation…" : "Actualiser l’aperçu HTML"}

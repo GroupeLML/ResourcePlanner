@@ -2,7 +2,7 @@ import { Browser, BrowserContext, Locator, Page, expect, test } from "@playwrigh
 
 import { createClientId, type ClientCrypto } from "../src/clientId";
 import { createServer } from "vite";
-import type { ProjectCommunicationPreview } from "../src/communicationsApi";
+import type { CommunicationBatch, ProjectCommunicationPreview } from "../src/communicationsApi";
 
 const BASE_URL = process.env.RESOURCEPLANNER_E2E_BASE_URL || "http://127.0.0.1:8765";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1683,6 +1683,304 @@ test("V2 local acceptance path runs through React, Chromium, FastAPI and SQLite"
     expect(returnPayload.snapshot_fingerprint).toBe(oldPayload.snapshot_fingerprint);
     await expect(draft.locator(".draft-subject")).toHaveValue(currentFullSubject);
     await closeContext(context);
+  });
+
+  await test.step("preparation and batch reloads retain originating week and submitted review ownership", async () => {
+    const { context, page } = await openAs(browser, "COORDINATOR");
+    const origin = localIso(addDays(new Date(d1 + "T12:00:00"), 35));
+    const later = localIso(addDays(new Date(d1 + "T12:00:00"), 42));
+    const seeded = await page.request.post("/api/v1/quick-shifts", {
+      data: { project_number: "P-251", technician: "Alice", day: origin, hours: 1 },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(201);
+    const listUrl = (week: string) => `/api/v1/communications/project-batches?week_start=${week}`;
+    const list = async (week: string): Promise<CommunicationBatch[]> => {
+      const response = await page.request.get(listUrl(week));
+      expect(response.ok()).toBeTruthy();
+      const rows = await response.json() as CommunicationBatch[];
+      expect(rows.every((row) => row.week_start === week)).toBeTruthy();
+      return rows;
+    };
+    expect(await list(origin)).toEqual([]);
+    expect(await list(later)).toEqual([]);
+    await navigateMain(page, "Communications");
+    const week = page.getByLabel("Semaine du");
+    const generate = page.getByRole("button", { name: "Générer la prévisualisation" });
+    const prepare = page.getByRole("button", { name: "Préparer le lot" });
+    const cards = page.locator(".draft-card");
+    const draft = cards.filter({ hasText: "Projet P-251" });
+    const subject = draft.locator(".draft-subject");
+    const body = draft.locator("textarea");
+    const inclusion = draft.locator(".draft-include input");
+    const batches = page.locator(".batch-row");
+    const error = page.locator(".error-panel");
+    const notice = page.locator(".communications-notice");
+    // Observe actual JSON consumption (including error payloads), then a render opportunity.
+    // The observer never replaces a response or an application promise result.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      let sequence = 0;
+      window.fetch = (...args) => {
+        const pending = original(...args);
+        const url = new URL(String(args[0]), location.href);
+        if (!url.pathname.startsWith("/api/v1/communications/project-batches")) return pending;
+        const id = ++sequence;
+        const root = document.documentElement;
+        root.setAttribute(`data-batch-request-${id}`, `${args[1]?.method ?? "GET"}:${url.pathname}${url.search}`);
+        const settled = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+          root.setAttribute(`data-batch-settled-${id}`, "true");
+        }));
+        void pending.then((response) => {
+          const json = response.json.bind(response);
+          response.json = () => {
+            const parsed = json();
+            void parsed.then(settled, settled);
+            return parsed;
+          };
+        }, settled);
+        return pending;
+      };
+    });
+    const holdResponse = async (pattern: string, status: number, abortDelivery = false) => {
+      let arrive!: () => void;
+      let release!: () => void;
+      const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let payload: unknown;
+      let requestId: string | undefined;
+      await page.route(pattern, async (route) => {
+        try {
+          const url = new URL(route.request().url());
+          const key = `${route.request().method()}:${url.pathname}${url.search}`;
+          requestId = await page.locator("html").evaluate((node, value) =>
+            Array.from(node.attributes).reverse().find((attr) =>
+              attr.name.startsWith("data-batch-request-") && attr.value === value
+            )?.name.slice("data-batch-request-".length), key);
+          expect(requestId).toBeDefined();
+          const response = await route.fetch();
+          expect(response.status()).toBe(status);
+          payload = await response.json();
+          arrive();
+          await held;
+          if (abortDelivery) await route.abort("failed");
+          else await route.fulfill({ response });
+        } finally {
+          arrive();
+        }
+      }, { times: 1 });
+      return { arrived, release, payload: () => payload, requestId: () => requestId };
+    };
+    const releaseAndObserve = async (gate: { release(): void; requestId(): string | undefined }) => {
+      const id = gate.requestId();
+      expect(id).toBeDefined();
+      gate.release();
+      await expect(page.locator("html")).toHaveAttribute(`data-batch-settled-${id}`, "true");
+    };
+    const selectWeek = async (date: string) => {
+      const response = page.waitForResponse((row) => row.url().endsWith(listUrl(date)));
+      await week.fill(date);
+      const actual = await response;
+      expect(actual.ok()).toBeTruthy();
+      return await actual.json() as CommunicationBatch[];
+    };
+    const generateReview = async (text: string) => {
+      await generate.click();
+      await expect(prepare).toBeEnabled();
+      await expect(draft).toHaveCount(1);
+      await subject.fill(text);
+    };
+    const assertLocked = async (text: string, submittedBody: string) => {
+      await expect(subject).toHaveValue(text);
+      await expect(body).toHaveValue(submittedBody);
+      await expect(inclusion).toBeChecked();
+      await expect(subject).toBeDisabled();
+      await expect(body).toBeDisabled();
+      await expect(inclusion).toBeDisabled();
+      await expect(week).toBeEnabled();
+      await expect(generate).toBeDisabled();
+    };
+    const assertUncontaminated = async (date: string, count: number) => {
+      await expect(week).toHaveValue(date);
+      await expect(batches).toHaveCount(count);
+      await expect(cards).toHaveCount(0);
+      await expect(notice).toHaveCount(0);
+      await expect(error).toHaveCount(0);
+    };
+    const postPattern = "**/api/v1/communications/project-batches";
+    const firstSubject = "R1b review submitted";
+    try {
+      expect(await selectWeek(origin)).toEqual([]);
+      await generateReview(firstSubject);
+      const submittedBody = await body.inputValue();
+      const prepared = await holdResponse(postPattern, 201);
+      await prepare.click();
+      try {
+        await prepared.arrived;
+        const saved = prepared.payload() as CommunicationBatch;
+        expect(saved.week_start).toBe(origin);
+        expect(saved.messages[0].subject).toBe(firstSubject);
+        expect(saved.messages[0].body).toBe(submittedBody);
+        await assertLocked(firstSubject, submittedBody);
+        expect(await selectWeek(later)).toEqual([]);
+        await assertUncontaminated(later, 0);
+        await expect(generate).toBeDisabled();
+        await releaseAndObserve(prepared);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(later, 0);
+        await expect(page.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+        expect((await list(origin)).map((row) => row.id)).toContain(saved.id);
+        expect((await selectWeek(origin)).map((row) => row.id)).toContain(saved.id);
+        await expect(batches).toContainText(firstSubject);
+        await expect(page.getByRole("button", { name: "Approuver" })).toBeEnabled();
+      } finally {
+        prepared.release();
+      }
+
+      // A genuine duplicate response is a real backend rejection, not fabricated success.
+      const failedSubject = "R1b rejected review retained";
+      await generateReview(failedSubject);
+      const failedBody = await body.inputValue();
+      const rejected = await holdResponse(postPattern, 409);
+      await prepare.click();
+      try {
+        await rejected.arrived;
+        expect(rejected.payload()).toMatchObject({ error: { code: "project_communication_batch_duplicate" } });
+        await assertLocked(failedSubject, failedBody);
+        await releaseAndObserve(rejected);
+        await expect(error).toContainText("Un lot projet existe déjà");
+        await expect(subject).toBeEnabled();
+        await expect(body).toBeEnabled();
+        await expect(inclusion).toBeEnabled();
+        await expect(subject).toHaveValue(failedSubject);
+        await expect(body).toHaveValue(failedBody);
+        await expect(inclusion).toBeChecked();
+        await subject.fill("R1b editable after rejection");
+        await expect(subject).toHaveValue("R1b editable after rejection");
+      } finally {
+        rejected.release();
+      }
+
+      const obsoleteFailure = await holdResponse(postPattern, 409);
+      await prepare.click();
+      try {
+        await obsoleteFailure.arrived;
+        expect(await selectWeek(later)).toEqual([]);
+        await assertUncontaminated(later, 0);
+        const returned = await selectWeek(origin);
+        await expect(batches).toContainText(firstSubject);
+        await expect(generate).toBeDisabled();
+        await releaseAndObserve(obsoleteFailure);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(origin, returned.length);
+      } finally {
+        obsoleteFailure.release();
+      }
+
+      // Shared batch-action caller: the actual cancellation commits, but its response
+      // cannot repopulate a different selected week's list or publish a stale notice.
+      const persisted = (await list(origin))[0];
+      const cancelled = await holdResponse(`**/project-batches/${persisted.id}/cancel`, 200);
+      await batches.getByRole("button", { name: "Annuler", exact: true }).click();
+      try {
+        await cancelled.arrived;
+        expect((cancelled.payload() as CommunicationBatch).status).toBe("CANCELLED");
+        expect(await selectWeek(later)).toEqual([]);
+        await releaseAndObserve(cancelled);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(later, 0);
+      } finally {
+        cancelled.release();
+      }
+
+      // Hold the earlier list captured on returning to the same week, then let a
+      // new preparation and its fresh reload finish before releasing that stale list.
+      const oldList = await holdResponse(`**${listUrl(origin)}`, 200);
+      await week.fill(origin);
+      try {
+        await oldList.arrived;
+        expect((oldList.payload() as CommunicationBatch[]).map((row) => row.status)).toEqual(["CANCELLED"]);
+        await generateReview("R1b same-week replacement");
+        await prepare.click();
+        await expect(notice).toContainText("Lot projet préparé");
+        await expect(generate).toBeEnabled();
+        const latest = await list(origin);
+        expect(latest.map((row) => row.status).sort()).toEqual(["CANCELLED", "PREPARED"]);
+        await expect(batches).toHaveCount(latest.length);
+        await expect(batches.filter({ hasText: "R1b same-week replacement" })).toContainText("PREPARED");
+        await releaseAndObserve(oldList);
+        await expect(batches).toHaveCount(latest.length);
+        await expect(batches.filter({ hasText: "R1b same-week replacement" })).toContainText("PREPARED");
+      } finally {
+        oldList.release();
+      }
+
+      // Return to the originating week before the persisted preparation response
+      // arrives: the current selection may refresh, but the old action cannot own
+      // a notice or the returned review.
+      const latestPrepared = (await list(origin)).find((row) => row.status === "PREPARED")!;
+      const cancelForReturn = await page.request.post(
+        `/api/v1/communications/project-batches/${latestPrepared.id}/cancel`,
+      );
+      expect(cancelForReturn.ok(), await cancelForReturn.text()).toBeTruthy();
+      await generateReview("R1b preparation after week return");
+      const returningPreparation = await holdResponse(postPattern, 201);
+      await prepare.click();
+      try {
+        await returningPreparation.arrived;
+        const saved = returningPreparation.payload() as CommunicationBatch;
+        expect(saved.week_start).toBe(origin);
+        expect(await selectWeek(later)).toEqual([]);
+        const returned = await selectWeek(origin);
+        expect(returned.map((row) => row.id)).toContain(saved.id);
+        await expect(batches.filter({ hasText: "R1b preparation after week return" })).toContainText("PREPARED");
+        await expect(generate).toBeDisabled();
+        const freshReload = page.waitForResponse((row) => row.url().endsWith(listUrl(origin)));
+        await releaseAndObserve(returningPreparation);
+        expect((await (await freshReload).json() as CommunicationBatch[]).map((row) => row.id)).toContain(saved.id);
+        await expect(generate).toBeEnabled();
+        await assertUncontaminated(origin, returned.length);
+        await expect(batches.filter({ hasText: "R1b preparation after week return" })).toContainText("PREPARED");
+      } finally {
+        returningPreparation.release();
+      }
+
+      // A stale list can also arrive after navigating away and back to the same date.
+      expect(await selectWeek(later)).toEqual([]);
+      const returningList = await holdResponse(`**${listUrl(origin)}`, 200);
+      await week.fill(origin);
+      try {
+        await returningList.arrived;
+        expect(await selectWeek(later)).toEqual([]);
+        const current = (await list(origin)).find((row) => row.status === "PREPARED")!;
+        const cancelledByAnotherContext = await page.request.post(
+          `/api/v1/communications/project-batches/${current.id}/cancel`,
+        );
+        expect(cancelledByAnotherContext.ok(), await cancelledByAnotherContext.text()).toBeTruthy();
+        const rows = await selectWeek(origin);
+        expect(rows.every((row) => row.status === "CANCELLED")).toBeTruthy();
+        await expect(batches.filter({ hasText: "CANCELLED" })).toHaveCount(rows.length);
+        await releaseAndObserve(returningList);
+        await expect(batches.filter({ hasText: "CANCELLED" })).toHaveCount(rows.length);
+        await expect(page.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+      } finally {
+        returningList.release();
+      }
+      // A discarded list's network failure must not overwrite the current list or its errors.
+      expect(await selectWeek(later)).toEqual([]);
+      const obsoleteListFailure = await holdResponse(`**${listUrl(origin)}`, 200, true);
+      await week.fill(origin);
+      try {
+        await obsoleteListFailure.arrived;
+        expect(await selectWeek(later)).toEqual([]);
+        await releaseAndObserve(obsoleteListFailure);
+        await assertUncontaminated(later, 0);
+      } finally {
+        obsoleteListFailure.release();
+      }
+      console.log("R1b preparation ownership verified", origin, later);
+    } finally {
+      await closeContext(context);
+    }
   });
 
   await test.step("demand history exposes backend audit actors", async () => {
