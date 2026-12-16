@@ -1,3 +1,4 @@
+import { parseIsoDate, startOfWeek, toIsoDate } from "./dates";
 import { resourceDisplayName } from "./resourceLabels";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -20,7 +21,7 @@ function nextMondayIso() {
   const daysUntilMonday = day === 0 ? 1 : 8 - day;
   const next = new Date(today);
   next.setDate(today.getDate() + daysUntilMonday);
-  return next.toISOString().slice(0, 10);
+  return toIsoDate(next);
 }
 
 function formatDateTime(value: string | null) {
@@ -105,7 +106,11 @@ export function reconcilePreviewReview(current: ReviewState, row: ProjectCommuni
   };
 }
 
-type WeekSelection = { week: string };
+// The selected calendar date is navigation state; the backend groups dates by Monday.
+type WeekSelection = { date: string; canonicalWeek: string };
+function weekSelection(date: string): WeekSelection {
+  return { date, canonicalWeek: date ? toIsoDate(startOfWeek(parseIsoDate(date))) : date };
+}
 type ActionOwner = { selection: WeekSelection };
 
 type BatchAction = "approve" | "create-drafts" | "send-smtp" | "cancel" | "mark-communicated";
@@ -113,7 +118,7 @@ type BatchAction = "approve" | "create-drafts" | "send-smtp" | "cancel" | "mark-
 export default function CommunicationsPage() {
   const [weekStart, setWeekStart] = useState(nextMondayIso);
   // A new selection identity is allocated even when navigation returns to the same date.
-  const selection = useRef<WeekSelection>({ week: weekStart });
+  const selection = useRef<WeekSelection>(weekSelection(weekStart));
   const batchRequest = useRef<object | null>(null);
   const mounted = useRef(false);
   const actionOwner = useRef<ActionOwner | null>(null);
@@ -166,7 +171,7 @@ export default function CommunicationsPage() {
     batchRequest.current = request;
     const ownsRequest = () => selection.current === owner && batchRequest.current === request;
     try {
-      const rows = await listProjectCommunicationBatches(owner.week);
+      const rows = await listProjectCommunicationBatches(owner.canonicalWeek);
       if (ownsRequest()) setBatches(rows);
     } catch (reason) {
       if (ownsRequest()) setError(reason instanceof Error ? reason.message : fallback);
@@ -201,7 +206,7 @@ export default function CommunicationsPage() {
     // its week. Request a fresh list for the *current* selection, never reuse its
     // obsolete response or publish the obsolete operation's notice/review.
     const current = selection.current;
-    if (mounted.current && actionOwner.current === owner && current.week === owner.selection.week) {
+    if (mounted.current && actionOwner.current === owner && current.canonicalWeek === owner.selection.canonicalWeek) {
       await reloadBatches(current, fallback);
     }
   }
@@ -212,7 +217,7 @@ export default function CommunicationsPage() {
     void reloadBatches(owner);
     return () => {
       mounted.current = false;
-      if (selection.current === owner) selection.current = { week: owner.week };
+      if (selection.current === owner) selection.current = weekSelection(owner.date);
       ++previewGeneration.current;
       ++reviewGeneration.current;
       htmlRequests.current.clear();
@@ -279,7 +284,7 @@ export default function CommunicationsPage() {
   }
 
   async function prepare() {
-    if (!preview || preview.week_start !== selection.current.week) return;
+    if (!preview || preview.week_start !== selection.current.canonicalWeek) return;
     const owner = beginAction(true);
     if (!owner) return;
     try {
@@ -314,7 +319,7 @@ export default function CommunicationsPage() {
   }
 
   async function retryDraftDownload(batch: CommunicationBatch) {
-    if (batch.week_start !== selection.current.week) return;
+    if (batch.week_start !== selection.current.canonicalWeek) return;
     const owner = beginAction();
     if (!owner) return;
     try {
@@ -334,7 +339,7 @@ export default function CommunicationsPage() {
   }
 
   async function batchAction(batch: CommunicationBatch, action: BatchAction) {
-    if (batch.week_start !== selection.current.week) return;
+    if (batch.week_start !== selection.current.canonicalWeek) return;
     if (action === "create-drafts") {
       const included = batch.messages.filter((message) => message.included).length;
       const confirmed = window.confirm(
@@ -420,8 +425,8 @@ export default function CommunicationsPage() {
             type="date"
             value={weekStart}
             onChange={(event) => {
-              if (event.target.value === selection.current.week) return;
-              selection.current = { week: event.target.value };
+              if (event.target.value === selection.current.date) return;
+              selection.current = weekSelection(event.target.value);
               batchRequest.current = null;
               clearReview();
               setWeekStart(event.target.value);
