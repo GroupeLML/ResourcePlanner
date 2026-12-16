@@ -121,32 +121,38 @@ function AssetRequirementDetail({
   )).length;
 
   useEffect(() => {
+    // A new eligibility response does not create a new reservation draft.
     setSelected(requirement.asset_id ?? "");
     setReservationStart(baselineReservationStart);
     setReservationEnd(baselineReservationEnd);
-    setEligibleAssetIds(requirement.eligible_asset_ids);
-    setEligibilityLoading(false);
-    setEligibilityError("");
   }, [
     requirement.requirement_id,
+    requirement.allocation_id,
     requirement.asset_id,
+    requirement.asset_type_id,
     requirement.allocation_start_date,
     requirement.allocation_end_date,
     requirement.start_date,
     requirement.end_date,
     requirement.origin,
-    requirement.eligible_asset_ids,
     baselineReservationStart,
     baselineReservationEnd,
   ]);
 
   useEffect(() => {
     if (!isRequest) return undefined;
+    function applyEligibility(ids: string[]) {
+      setEligibleAssetIds(ids);
+      setSelected((current) => (
+        current && current !== requirement.asset_id && !ids.includes(current) ? "" : current
+      ));
+    }
+
     if (
       reservationStart === baselineReservationStart
       && reservationEnd === baselineReservationEnd
     ) {
-      setEligibleAssetIds(requirement.eligible_asset_ids);
+      applyEligibility(requirement.eligible_asset_ids);
       setEligibilityLoading(false);
       setEligibilityError("");
       return undefined;
@@ -173,7 +179,7 @@ function AssetRequirementDetail({
       controller.signal,
     )
       .then((payload) => {
-        setEligibleAssetIds(payload.eligible_asset_ids);
+        if (!controller.signal.aborted) applyEligibility(payload.eligible_asset_ids);
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
@@ -187,6 +193,8 @@ function AssetRequirementDetail({
   }, [
     isRequest,
     requirement.requirement_id,
+    requirement.asset_id,
+    requirement.asset_type_id,
     requirement.start_date,
     requirement.end_date,
     requirement.eligible_asset_ids,
@@ -194,22 +202,6 @@ function AssetRequirementDetail({
     reservationEnd,
     baselineReservationStart,
     baselineReservationEnd,
-  ]);
-
-  useEffect(() => {
-    if (
-      isRequest
-      && selected
-      && selected !== requirement.asset_id
-      && !eligibleAssetIdSet.has(selected)
-    ) {
-      setSelected("");
-    }
-  }, [
-    isRequest,
-    selected,
-    requirement.asset_id,
-    eligibleAssetIdSet,
   ]);
 
   useEffect(() => {
